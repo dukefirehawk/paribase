@@ -1,0 +1,25 @@
+name: senangin
+
+publish_to: none
+environment:
+  sdk: '>=3.13.0 <4.0.0'
+
+workspace:
+  - packages/senangin_client
+  - packages/senangin_server
+
+dev_dependencies:
+  melos: ^8.9.0
+
+melos:
+  ide:
+    # Do not generate IntelliJ module files (melos_*.iml).
+    intellij:
+      enabled: false
+  scripts:
+    analyze:
+      run: melos exec -- dart analyze .
+      description: Run dart analyze in all packages.
+    test:
+      run: melos exec --dir-exists=test -- dart test
+      description: Run tests in all packages that have a test directory.

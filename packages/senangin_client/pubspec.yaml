@@ -1,0 +1,12 @@
+name: senangin_client
+version: 1.0.0
+description: Client library for the Senangin server
+publish_to: none
+resolution: workspace
+environment:
+  sdk: '>=3.13.0 <4.0.0'
+dependencies:
+  angel3_client: ^10.0.1
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.31.0
