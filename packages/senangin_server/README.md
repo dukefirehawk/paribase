@@ -169,6 +169,17 @@ curl -X PUT -H "Authorization: Bearer $ADMIN_KEY" \
   http://localhost:3000/.settings/rules.json
 ```
 
+Rules can also check the data: `.validate` rules check what a write makes, and `.write` rules can read the value there now (`data`) and after the write (`newData`). These checks are atomic with the write:
+
+```json
+{"rules": {"posts": {"$id": {
+  ".read": true,
+  ".write": "auth != null && (!data.exists() || data.child('author').val() == auth.uid)",
+  ".validate": "newData.hasChildren(['author', 'text']) && newData.child('author').val() == auth.uid",
+  "text": {".validate": "newData.isString() && newData.val().length <= 500"}
+}}}}
+```
+
 The API is turned on by `enabled` in the `database` section, which only `config/development.yaml` sets.
 
 ## The Auth API

@@ -8,6 +8,7 @@ import '../auth/errors.dart';
 import '../auth/tokens.dart';
 import 'errors.dart';
 import 'rules.dart';
+import 'store.dart' show DocumentCheck;
 
 /// Who makes a request: an admin, a user of an ID token, or no one.
 class Requester {
@@ -196,23 +197,100 @@ class DatabaseSecurity {
   }
 
   /// Throws `401 Permission denied` unless [requester] can read [keys].
-  void checkRead(Requester requester, List<String> keys) {
-    if (!canRead(requester, keys)) throw permissionDenied;
-  }
-
-  /// Throws `401 Permission denied` unless [requester] can write every path
-  /// of [paths].
-  void checkWrite(Requester requester, Iterable<List<String>> paths) {
-    if (requester.admin) return;
-    for (var keys in paths) {
-      if (!rules.current.canWrite(keys, requester.auth)) {
+  ///
+  /// Rules that read the data (see `docs/api-spec.md`, 8.4) are checked with
+  /// the document of [keys], read with [reader], which is returned, so that
+  /// the response comes from the same copy as the check; and with the
+  /// documents `root` reads.
+  Future<({bool hasDocument, Object? document})> checkRead(
+    Requester requester,
+    List<String> keys, {
+    required int now,
+    required DocumentReader reader,
+  }) async {
+    if (requester.admin) return (hasDocument: false, document: null);
+    var rules = this.rules.current;
+    switch (rules.checkRead(keys, requester.auth, now: now)) {
+      case Decision.allow:
+        return (hasDocument: false, document: null);
+      case Decision.deny:
         throw permissionDenied;
-      }
+      case Decision.unknown:
+        var hasDocument = keys.length >= 2;
+        var document = hasDocument ? await reader(keys.sublist(0, 2)) : null;
+        var allowed = await rules.allowsRead(
+          keys,
+          requester.auth,
+          document: document,
+          now: now,
+          root: reader,
+        );
+        if (!allowed) throw permissionDenied;
+        return (hasDocument: hasDocument, document: document);
     }
   }
 
-  bool canRead(Requester requester, List<String> keys) =>
-      requester.admin || rules.current.canRead(keys, requester.auth);
+  /// Whether [requester] can read [keys] now, as [checkRead].
+  Future<bool> canRead(
+    Requester requester,
+    List<String> keys, {
+    required DocumentReader reader,
+  }) async {
+    try {
+      await checkRead(
+        requester,
+        keys,
+        now: DateTime.now().millisecondsSinceEpoch,
+        reader: reader,
+      );
+      return true;
+    } on DatabaseException {
+      return false;
+    }
+  }
+
+  /// Whether a read of [keys] by [requester] is decided by rules that read
+  /// the data, which a stream checks again at each event.
+  bool readNeedsData(Requester requester, List<String> keys) =>
+      !requester.admin &&
+      rules.current.checkRead(keys, requester.auth) == Decision.unknown;
+
+  /// Checks a write of every path of [paths] as far as the rules can before
+  /// its data is read: throws `401 Permission denied` if they cannot allow
+  /// it. Returns the check of each document it writes, for the store to run
+  /// with the data (see `docs/api-spec.md`, 8.3), or `null` if the rules do
+  /// not read the data.
+  DocumentCheck? checkWrite(
+    Requester requester,
+    Iterable<List<String>> paths, {
+    required int now,
+    DocumentReader? root,
+  }) {
+    if (requester.admin) return null;
+    var rules = this.rules.current;
+    var auth = requester.auth;
+    var unknown = false;
+    for (var keys in paths) {
+      switch (rules.checkWrite(keys, auth, now: now)) {
+        case Decision.deny:
+          throw permissionDenied;
+        case Decision.unknown:
+          unknown = true;
+        case Decision.allow:
+          break;
+      }
+    }
+    if (!rules.checksWrites && !unknown) return null;
+    return (write) async {
+      var allowed = await rules.allowsDocumentWrite(
+        write,
+        auth,
+        now: now,
+        root: root,
+      );
+      if (!allowed) throw permissionDenied;
+    };
+  }
 
   static const permissionDenied = DatabaseException(401, 'Permission denied');
 

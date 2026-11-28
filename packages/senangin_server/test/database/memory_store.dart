@@ -22,8 +22,41 @@ class MemoryStore implements DatabaseStore {
   }
 
   @override
-  Future<List<Object?>> write(List<PathWrite> writes) async {
+  Future<List<Object?>> write(
+    List<PathWrite> writes, {
+    DocumentCheck? check,
+  }) async {
     var result = applyWrites(root, writes);
+    if (check != null) {
+      // Each document written, with the paths written in it; a table's
+      // documents are written whole.
+      var paths = <String, List<List<String>>>{};
+      for (var write in writes) {
+        if (write.keys.length == 1) {
+          var table = getAt(result.value, write.keys);
+          if (table is Map) {
+            for (var id in table.keys) {
+              paths['${write.keys.first}/$id'] = [const []];
+            }
+          }
+        } else {
+          paths
+              .putIfAbsent('${write.keys[0]}/${write.keys[1]}', () => [])
+              .add(write.keys.sublist(2));
+        }
+      }
+      for (var MapEntry(:key, value: written) in paths.entries) {
+        var document = key.split('/');
+        await check(
+          DocumentWrite(
+            document,
+            getAt(root, document),
+            getAt(result.value, document),
+            written,
+          ),
+        );
+      }
+    }
     root = result.value;
     _changes.add(null);
     return result.written;

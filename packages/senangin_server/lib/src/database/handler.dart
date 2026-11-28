@@ -125,7 +125,6 @@ class DatabaseApi {
           await _stream(req, res, keys, query, requester);
           return _streamed;
         }
-        security.checkRead(requester, keys);
         var shallow = _flag(query, 'shallow');
         var filter = DatabaseQuery.parse(query);
         if (shallow && filter != null) {
@@ -133,8 +132,21 @@ class DatabaseApi {
             'shallow cannot be used with query parameters.',
           );
         }
+        var read = await security.checkRead(
+          requester,
+          keys,
+          now: now,
+          reader: _readDocument,
+        );
         // The ETag is of the whole value, so the value is read whole for it.
-        var value = await _store.read(keys, shallow: shallow && !wantsETag);
+        Object? value;
+        if (read.hasDocument) {
+          // The copy the rules were checked with.
+          value = getAt(read.document, keys.sublist(2));
+          if (shallow && !wantsETag) value = values.shallow(value);
+        } else {
+          value = await _store.read(keys, shallow: shallow && !wantsETag);
+        }
         if (wantsETag) {
           res.headers['etag'] = etagOf(value);
           if (shallow) value = values.shallow(value);
@@ -144,14 +156,19 @@ class DatabaseApi {
 
       case 'PUT':
         _notAtRoot(keys, method);
-        security.checkWrite(requester, [keys]);
+        var check = security.checkWrite(
+          requester,
+          [keys],
+          now: now,
+          root: _readDocument,
+        );
         var value = _tableValue(
           keys,
           normalize(await _body(req), depth: keys.length, now: now),
         );
         var written = await _store.write([
           PathWrite(keys, value, ifMatch: ifMatch),
-        ]);
+        ], check: check);
         if (wantsETag || ifMatch != null) {
           res.headers['etag'] = etagOf(written.single);
         }
@@ -161,9 +178,14 @@ class DatabaseApi {
         _notAtRoot(keys, method);
         var id = _pushIds.next();
         var child = [...keys, id];
-        security.checkWrite(requester, [child]);
+        var check = security.checkWrite(
+          requester,
+          [child],
+          now: now,
+          root: _readDocument,
+        );
         var value = normalize(await _body(req), depth: child.length, now: now);
-        await _store.write([PathWrite(child, value)]);
+        await _store.write([PathWrite(child, value)], check: check);
         return {'name': id};
 
       case 'PATCH':
@@ -194,8 +216,13 @@ class DatabaseApi {
         });
         _checkNoOverlap(writes);
         // Every path must be allowed, or nothing is written.
-        security.checkWrite(requester, [for (var write in writes) write.keys]);
-        var written = await _store.write(writes);
+        var check = security.checkWrite(
+          requester,
+          [for (var write in writes) write.keys],
+          now: now,
+          root: _readDocument,
+        );
+        var written = await _store.write(writes, check: check);
         // The body, with its server values replaced by what they wrote.
         var keysOfBody = body.keys.toList();
         return {
@@ -205,8 +232,15 @@ class DatabaseApi {
 
       case 'DELETE':
         _notAtRoot(keys, method);
-        security.checkWrite(requester, [keys]);
-        await _store.write([PathWrite(keys, null, ifMatch: ifMatch)]);
+        var check = security.checkWrite(
+          requester,
+          [keys],
+          now: now,
+          root: _readDocument,
+        );
+        await _store.write([
+          PathWrite(keys, null, ifMatch: ifMatch),
+        ], check: check);
         if (wantsETag || ifMatch != null) res.headers['etag'] = etagOf(null);
         return null;
 
@@ -224,7 +258,12 @@ class DatabaseApi {
     Map<String, String> query,
     Requester requester,
   ) async {
-    security.checkRead(requester, keys);
+    await security.checkRead(
+      requester,
+      keys,
+      now: DateTime.now().millisecondsSinceEpoch,
+      reader: _readDocument,
+    );
     if (DatabaseQuery.parse(query) != null) {
       throw const DatabaseException.badRequest(
         'Query parameters are not supported on streams yet.',
@@ -314,8 +353,10 @@ class DatabaseApi {
       writing = writing.whenComplete(close);
     }
 
-    var rulesChanged = security.rules.changes.listen((_) {
-      if (!security.canRead(requester, keys)) end('cancel', null);
+    var rulesChanged = security.rules.changes.listen((_) async {
+      if (!await security.canRead(requester, keys, reader: _readDocument)) {
+        end('cancel', null);
+      }
     });
     Timer? expiry;
     StreamSubscription<String>? userChanged;
@@ -337,6 +378,13 @@ class DatabaseApi {
     try {
       put(events.current);
       while (await events.moveNext()) {
+        // Rules that read the data are checked again before each event: the
+        // event that makes them stop allowing the read is not sent.
+        if (security.readNeedsData(requester, keys) &&
+            !await security.canRead(requester, keys, reader: _readDocument)) {
+          end('cancel', null);
+          break;
+        }
         put(events.current);
       }
     } catch (e, st) {
@@ -384,6 +432,9 @@ class DatabaseApi {
         );
     }
   }
+
+  /// Reads a document, `[table, id]`, for the rules.
+  Future<Object?> _readDocument(List<String> keys) => _store.read(keys);
 
   DatabaseStore get _store =>
       store ??

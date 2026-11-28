@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 
 import 'errors.dart';
+import 'rules.dart' show DocumentWrite;
 import 'values.dart';
 import 'values.dart' as values show shallow;
 import 'watch.dart';
@@ -54,6 +55,11 @@ class PreconditionFailed implements Exception {
   return (value: value, written: written);
 }
 
+/// Checks a write of a document against the rules, with its value before
+/// and after, and throws if they do not allow it (see `docs/api-spec.md`,
+/// 8.3).
+typedef DocumentCheck = FutureOr<void> Function(DocumentWrite write);
+
 /// The JSON tree of the database.
 abstract class DatabaseStore {
   /// The value at the path of [keys], or `null`. With [shallow], each child
@@ -67,7 +73,12 @@ abstract class DatabaseStore {
   /// Each document is written atomically, its [PathWrite.ifMatch] checked and
   /// its increments resolved in the same operation, but the writes of several
   /// documents are not. [PathWrite.ifMatch] is not supported on a table.
-  Future<List<Object?>> write(List<PathWrite> writes);
+  ///
+  /// With [check], each document written is checked, in the same atomic
+  /// operation as its write. Writes of several documents are first checked
+  /// against every document as it is, so that a write [check] refuses writes
+  /// nothing.
+  Future<List<Object?>> write(List<PathWrite> writes, {DocumentCheck? check});
 
   /// Follows the value at the path of [keys]: the first event is a `put` at
   /// `/` with the whole value, and each after it a `put` of a change. The
@@ -141,7 +152,10 @@ class RethinkStore implements DatabaseStore {
       RethinkWatch(connection, r, database, keys).stream;
 
   @override
-  Future<List<Object?>> write(List<PathWrite> writes) async {
+  Future<List<Object?>> write(
+    List<PathWrite> writes, {
+    DocumentCheck? check,
+  }) async {
     var written = List<Object?>.filled(writes.length, null);
     var tables = <String, int>{};
     var documents = <String, Map<String, List<int>>>{};
@@ -160,12 +174,51 @@ class RethinkStore implements DatabaseStore {
       }
     }
 
+    List<PathWrite> changesOf(List<int> indices, {bool deleting = false}) => [
+      for (var i in indices)
+        PathWrite(
+          writes[i].keys.sublist(2),
+          deleting ? null : writes[i].value,
+          ifMatch: writes[i].ifMatch,
+        ),
+    ];
+
+    var documentCount = documents.values.fold(0, (n, ids) => n + ids.length);
+    if (check != null && (tables.isNotEmpty || documentCount > 1)) {
+      // Every document is checked before any is written.
+      for (var MapEntry(key: table, value: i) in tables.entries) {
+        var old = await _readTable(table);
+        await _checkTable(
+          check,
+          table,
+          old,
+          resolveIncrements(writes[i].value, old),
+        );
+      }
+      for (var MapEntry(key: table, value: byId) in documents.entries) {
+        for (var MapEntry(key: id, value: indices) in byId.entries) {
+          var old = await _readDocument(table, id);
+          var changes = changesOf(indices);
+          await check(
+            DocumentWrite(
+              [table, id],
+              old,
+              applyWrites(old, changes).value,
+              [for (var change in changes) change.keys],
+            ),
+          );
+        }
+      }
+    }
+
     await Future.wait([
       for (var MapEntry(key: table, value: i) in tables.entries)
         _withTable(table, () async {
           var value = writes[i].value;
-          if (containsIncrement(value)) {
-            value = resolveIncrements(value, await _readTable(table));
+          if (containsIncrement(value) || check != null) {
+            var old = await _readTable(table);
+            value = resolveIncrements(value, old);
+            if (check != null) await _checkTable(check, table, old, value);
           }
           written[i] = value;
           await _replaceTable(table, value as Map?);
@@ -174,15 +227,19 @@ class RethinkStore implements DatabaseStore {
         for (var MapEntry(key: id, value: indices) in byId.entries)
           _withTable(
             table,
-            () => _updateDocument(table, id, (old) {
-              var result = applyWrites(old, [
-                for (var i in indices)
-                  PathWrite(
-                    writes[i].keys.sublist(2),
-                    writes[i].value,
-                    ifMatch: writes[i].ifMatch,
-                  ),
-              ]);
+            () => _updateDocument(table, id, (old) async {
+              var changes = changesOf(indices);
+              var result = applyWrites(old, changes);
+              // Checked with the document as read, in the update that writes
+              // it only if the document has not changed since.
+              await check?.call(
+                DocumentWrite(
+                  [table, id],
+                  old,
+                  result.value,
+                  [for (var change in changes) change.keys],
+                ),
+              );
               for (var j = 0; j < indices.length; j++) {
                 written[indices[j]] = result.written[j];
               }
@@ -191,17 +248,47 @@ class RethinkStore implements DatabaseStore {
             create: indices.any((i) => writes[i].value != null),
             // Without the table, a delete's precondition is checked against
             // null.
-            ifMissing: () => applyWrites(null, [
-              for (var i in indices)
-                PathWrite(
-                  writes[i].keys.sublist(2),
+            ifMissing: () async {
+              var changes = changesOf(indices, deleting: true);
+              applyWrites(null, changes);
+              await check?.call(
+                DocumentWrite(
+                  [table, id],
                   null,
-                  ifMatch: writes[i].ifMatch,
+                  null,
+                  [for (var change in changes) change.keys],
                 ),
-            ]),
+              );
+            },
           ),
     ]);
     return written;
+  }
+
+  /// Checks each document of [value], a new value of [table].
+  static Future<void> _checkTable(
+    DocumentCheck check,
+    String table,
+    Map<String, Object?>? old,
+    Object? value,
+  ) async {
+    if (value is! Map) return;
+    for (var MapEntry(:key, value: document) in value.entries) {
+      await check(
+        DocumentWrite([table, key as String], old?[key], document, const [[]]),
+      );
+    }
+  }
+
+  /// The value of the document [id] of [table], or `null`.
+  Future<Object?> _readDocument(String table, String id) async {
+    try {
+      var document = await _table(table).get(id).run(connection) as Map?;
+      return document?['value'];
+    } on ReqlOpFailedError catch (e) {
+      if (_isMissingTable(e)) return null;
+      rethrow;
+    }
   }
 
   Future<List<String>> _tables() async {
@@ -288,11 +375,11 @@ class RethinkStore implements DatabaseStore {
   Future<void> _updateDocument(
     String table,
     String id,
-    Object? Function(Object? old) transform,
+    FutureOr<Object?> Function(Object? old) transform,
   ) async {
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
       var old = await _table(table).get(id).run(connection) as Map?;
-      var value = transform(old?['value']);
+      var value = await transform(old?['value']);
 
       Map result;
       if (old == null) {
@@ -334,14 +421,14 @@ class RethinkStore implements DatabaseStore {
     String table,
     Future<void> Function() action, {
     required bool create,
-    void Function()? ifMissing,
+    FutureOr<void> Function()? ifMissing,
   }) async {
     try {
       return await action();
     } on ReqlOpFailedError catch (e) {
       if (!_isMissingTable(e)) rethrow;
       if (!create) {
-        ifMissing?.call();
+        await ifMissing?.call();
         return;
       }
       if (!autoCreateTables) {

@@ -9,6 +9,7 @@ import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 import 'package:http/http.dart' as http;
 import 'package:senangin_server/src/auth/auth.dart';
 import 'package:senangin_server/src/database/database.dart';
+import 'package:senangin_server/src/database/values.dart';
 import 'package:test/test.dart';
 
 import 'memory_store.dart';
@@ -371,6 +372,235 @@ void main() async {
     });
   });
 
+  group('data in rules', () {
+    const dataRules = """{
+  "rules": {
+    ".read": true,
+    "users": {
+      "\$uid": {
+        ".write": "auth.uid == \$uid",
+        ".validate": "newData.hasChildren(['name'])",
+        "name": {".validate": "newData.isString() && newData.val().length <= 20"},
+        "created": {".validate": "newData.val() == now"},
+        "visits": {".validate": "newData.isNumber() && newData.val() <= 3"},
+        "\$other": {".validate": false}
+      }
+    },
+    "posts": {
+      "\$id": {
+        ".write": "auth != null && (!data.exists() || data.child('author').val() == auth.uid)",
+        ".validate": "newData.child('author').val() == auth.uid"
+      }
+    }
+  }
+}""";
+
+    setUp(() => rules.save(RuleSet.parse(dataRules)));
+
+    test('.validate refuses what does not fit', () async {
+      var alice = token('alice');
+      expect(
+        await put('/users/alice.json', {'name': 'Alice'}, bearer: alice),
+        hasStatus(200),
+      );
+      for (var invalid in [
+        {'name': 7},
+        {'name': 'A very long name, longer than twenty'},
+        {'age': 30},
+        {'name': 'Alice', 'role': 'admin'},
+      ]) {
+        expect(
+          await put('/users/alice.json', invalid, bearer: alice),
+          isError(401, 'Permission denied'),
+          reason: '$invalid',
+        );
+      }
+      expect(await get('/users/alice.json'), hasStatus(200));
+      expect(store.root, {
+        'users': {
+          'alice': {'name': 'Alice'},
+        },
+      });
+    });
+
+    test('sees server values as written', () async {
+      var alice = token('alice');
+      expect(
+        await put('/users/alice.json', {
+          'name': 'Alice',
+          'created': {'.sv': 'timestamp'},
+        }, bearer: alice),
+        hasStatus(200),
+      );
+      expect(
+        await put('/users/alice/created.json', 5, bearer: alice),
+        isError(401, 'Permission denied'),
+      );
+      var increment = {
+        '.sv': {'increment': 1},
+      };
+      for (var i = 0; i < 3; i++) {
+        expect(
+          await put('/users/alice/visits.json', increment, bearer: alice),
+          hasStatus(200),
+        );
+      }
+      expect(
+        await put('/users/alice/visits.json', increment, bearer: alice),
+        isError(401, 'Permission denied'),
+      );
+    });
+
+    test('a write of several documents writes nothing if one fails', () async {
+      var admin = adminKey;
+      expect(
+        await put('/users/alice.json', {'name': 'Alice'}, bearer: admin),
+        hasStatus(200),
+      );
+      expect(
+        await patch('/.json', {
+          'posts/p1': {'author': 'alice'},
+          'posts/p2': {'author': 'bob'},
+        }, bearer: token('alice')),
+        isError(401, 'Permission denied'),
+      );
+      expect((store.root as Map).containsKey('posts'), isFalse);
+    });
+
+    test('.write sees the data: deleting only one\'s own', () async {
+      var alice = token('alice'), bob = token('bob');
+      expect(
+        await put('/posts/p1.json', {'author': 'alice'}, bearer: alice),
+        hasStatus(200),
+      );
+      expect(
+        await client.delete(
+          Uri.parse('/posts/p1.json'),
+          headers: {'authorization': 'Bearer $bob'},
+        ),
+        isError(401, 'Permission denied'),
+      );
+      expect(
+        await put('/posts/p1.json', {'author': 'bob'}, bearer: bob),
+        isError(401, 'Permission denied'),
+      );
+      expect(
+        await client.delete(
+          Uri.parse('/posts/p1.json'),
+          headers: {'authorization': 'Bearer $alice'},
+        ),
+        hasStatus(200),
+      );
+    });
+
+    test('admins are not checked', () async {
+      expect(
+        await put('/users/alice.json', {'role': 'admin'}, bearer: adminKey),
+        hasStatus(200),
+      );
+    });
+  });
+
+  group('data in reads, root and .matches()', () {
+    const rules6b = r"""{
+  "rules": {
+    "admins": {".read": false, ".write": false},
+    "posts": {
+      "$id": {
+        ".read": "data.child('public').val() == true || data.child('author').val() == auth.uid",
+        ".write": "root.child('admins/' + auth.uid).exists() || (auth != null && newData.child('author').val() == auth.uid)",
+        "slug": {".validate": "newData.isString() && newData.val().matches(/^[a-z0-9-]{3,40}$/)"}
+      }
+    }
+  }
+}""";
+
+    setUp(() async {
+      await rules.save(RuleSet.parse(rules6b));
+      store.root = {
+        'admins': {'carol': true},
+        'posts': {
+          'open': {'author': 'alice', 'public': true, 'text': 'Hi'},
+          'secret': {'author': 'alice', 'text': 'Shh'},
+        },
+      };
+    });
+
+    test('reads are checked against the data they return', () async {
+      var bob = token('bob'), alice = token('alice');
+      expect(await get('/posts/open/text.json', bearer: bob), hasStatus(200));
+      expect(
+        await get('/posts/secret.json', bearer: bob),
+        isError(401, 'Permission denied'),
+      );
+      var response = await client.get(
+        Uri.parse('/posts/secret.json?shallow=true'),
+        headers: {'authorization': 'Bearer $alice', 'x-firebase-etag': 'true'},
+      );
+      expect(response, hasStatus(200));
+      expect(jsonDecode(response.body), {'author': 'alice', 'text': 'Shh'});
+      expect(
+        response.headers['etag'],
+        etagOf({'author': 'alice', 'text': 'Shh'}),
+      );
+      // Rules are not filters: the table is not readable.
+      expect(
+        await get('/posts.json', bearer: alice),
+        isError(401, 'Permission denied'),
+      );
+    });
+
+    test('root lets admins write others\' posts', () async {
+      expect(
+        await put('/posts/open/text.json', 'Edited', bearer: token('carol')),
+        hasStatus(200),
+      );
+      expect(
+        await put('/posts/open/text.json', 'Edited', bearer: token('bob')),
+        isError(401, 'Permission denied'),
+      );
+    });
+
+    test('.matches() validates through the API', () async {
+      var alice = token('alice');
+      expect(
+        await put('/posts/p1.json', {
+          'author': 'alice',
+          'slug': 'hello-world',
+        }, bearer: alice),
+        hasStatus(200),
+      );
+      expect(
+        await put('/posts/p2.json', {
+          'author': 'alice',
+          'slug': 'Hello World!',
+        }, bearer: alice),
+        isError(401, 'Permission denied'),
+      );
+    });
+
+    test('a stream ends when its data stops allowing the read', () async {
+      var server = await Server.start(store, security: security);
+      var stream = await server.watch(
+        '/posts/open.json',
+        headers: {'authorization': 'Bearer ${token('bob')}'},
+      );
+      expect((await stream.nextPut())['data'], {
+        'author': 'alice',
+        'public': true,
+        'text': 'Hi',
+      });
+      await server.send('PUT', '/posts/open/public.json', false, {
+        'authorization': 'Bearer $adminKey',
+      });
+      // The change is not sent: the stream is cancelled.
+      expect(await stream.next(), (event: 'cancel', data: null));
+      expect(await stream.ended, isTrue);
+      stream.close();
+      await server.close();
+    });
+  });
+
   Connection? connection;
   var r = RethinkDb();
   try {
@@ -434,6 +664,49 @@ void main() async {
       await third.ready;
       await until(() => third.current.source == userRules);
       await Future.wait([one.close(), other.close(), third.close()]);
+    });
+
+    test('a check and its write are atomic', () async {
+      var store = RethinkStore(
+        db,
+        r,
+        database: database,
+        autoCreateTables: true,
+      );
+      var rules = MemoryRules(
+        RuleSet.parse(
+          '{"rules": {"items": {"\$id": {".write": "!data.exists()"}}}}',
+        ),
+      );
+      var app = Angel();
+      app.fallback(
+        DatabaseApi(
+          store,
+          security: DatabaseSecurity(rules: rules, adminKeys: {adminKey}),
+        ).handleRequest,
+      );
+      var client = await connectTo(app);
+      // Made once, by one of the writes at the same time.
+      await client.put(
+        Uri.parse('/items/seed.json'),
+        headers: {'authorization': 'Bearer $adminKey'},
+        body: '1',
+      );
+      var responses = await Future.wait([
+        for (var i = 0; i < 10; i++)
+          client.put(Uri.parse('/items/once.json'), body: '$i'),
+      ]);
+      expect(responses.where((r) => r.statusCode == 200), hasLength(1));
+      expect(responses.where((r) => r.statusCode == 401), hasLength(9));
+
+      // A write of several documents is checked before any is written.
+      var patch = await client.patch(
+        Uri.parse('/items.json'),
+        body: '{"fresh": 1, "seed": 2}',
+      );
+      expect(patch, hasStatus(401));
+      expect(await store.read(['items', 'fresh']), isNull);
+      await client.close();
     });
 
     test('revocations reach every server process', () async {

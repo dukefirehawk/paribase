@@ -120,13 +120,32 @@ void main() {
     for (var (name, json) in [
       ('not JSON', '{'),
       ('without "rules"', '{"read": true}'),
-      ('.validate', '{"rules": {".validate": "true"}}'),
-      ('.indexOn', '{"rules": {"x": {".indexOn": ["a"]}}}'),
-      ('data', '{"rules": {".read": "data.exists()"}}'),
-      ('newData', '{"rules": {".write": "newData.val() == 1"}}'),
-      ('root', '{"rules": {".read": "root.child(\'x\').val() == 1"}}'),
-      ('now', '{"rules": {".read": "now > 0"}}'),
-      ('methods', '{"rules": {".read": "auth.token.email.contains(\'x\')"}}'),
+      ('.validate on the root', '{"rules": {".validate": "true"}}'),
+      ('.validate on a table', '{"rules": {"t": {".validate": "true"}}}'),
+      (
+        'data in .read on a table',
+        '{"rules": {"t": {".read": "data.exists()"}}}',
+      ),
+      (
+        'newData in .read',
+        '{"rules": {"t": {"\$d": {".read": "newData.exists()"}}}}',
+      ),
+      (
+        'newData on a table',
+        '{"rules": {"t": {".write": "newData.val() == 1"}}}',
+      ),
+      (
+        'a backreference',
+        r'{"rules": {".read": "auth.uid.matches(/(a)\\1/)"}}',
+      ),
+      (
+        'an unterminated regular expression',
+        '{"rules": {".read": "auth.uid.matches(/a)"}}',
+      ),
+      (
+        'unknown methods',
+        '{"rules": {"t": {"\$d": {".validate": "newData.size()"}}}}',
+      ),
       ('auth.other', '{"rules": {".read": "auth.email == \'x\'"}}'),
       ('an unbound variable', '{"rules": {".read": "auth.uid == \$uid"}}'),
       ('two variables', '{"rules": {"\$a": {}, "\$b": {}}}'),

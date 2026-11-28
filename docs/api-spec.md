@@ -1,6 +1,6 @@
 # Senangin REST API Specification
 
-Status: **Draft**. Phases 1 to 5 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`); the parts of later phases are answered with a `400` until they are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
+Status: **Draft**. Phases 1 to 6b of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`). Rules that use what later phases add are refused with a `400` until those phases are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
 
 Senangin serves the [Firebase Realtime Database REST API](https://firebase.google.com/docs/reference/rest/database) on top of RethinkDB. A client written against that API should work against Senangin once its base URL is changed. Where Senangin cannot behave like Firebase, this document says so under **Differences from Firebase**.
 
@@ -374,8 +374,163 @@ Senangin supports a subset of Firebase's rules language, so that rules written f
 - **Defaults:** when no rules are set, the `default_rules` of the `database` section apply.
   - `authenticated` (the default) allows reads and writes by signed-in users only.
   - `public` allows everything. It is meant for development only: `config/development.yaml` sets it, so that requests without tokens work there.
-- **Not supported in v1:** `.validate`, `.indexOn`, `data`, `newData`, `root`, `now`, and methods (`.contains()`, `.matches()`, …) are rejected with `400`.
+- **More of the language:** `.validate`, `data`, `newData`, `now`, operators and methods are in [8.3](#83-data-in-rules) (phase 6a). `.matches()`, `data` in `.read` and `root` are in [8.4](#84-regular-expressions-data-in-reads-and-root) (phase 6b). `.indexOn` is not planned.
 - **Denied requests** are a `401` with `{"error": "Permission denied"}`.
+
+### 8.3 Data in rules
+
+Phase 6a. The rules of 8.2 decide *who* can write a path. With data in rules, they also decide *what* can be written:
+
+- **`.validate`** rules check the value a write makes.
+- **`.write`** rules can depend on the value there now, and on the value the write makes.
+
+```json
+{
+  "rules": {
+    "users": {
+      "$uid": {
+        ".write": "auth.uid == $uid",
+        ".validate": "newData.hasChildren(['name']) && !newData.hasChild('role')",
+        "name": {".validate": "newData.isString() && newData.val().length <= 50"},
+        "age": {".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 == 0"},
+        "$other": {".validate": false}
+      }
+    },
+    "posts": {
+      "$id": {
+        ".write": "!data.exists() || data.child('author').val() == auth.uid",
+        ".validate": "newData.child('author').val() == auth.uid && newData.child('created').val() <= now"
+      }
+    }
+  }
+}
+```
+
+#### `.validate`
+
+A `.validate` rule takes `true`, `false`, or an expression, as `.write` does. Unlike `.read` and `.write`:
+
+- **What it checks:** it is checked at every path whose value a write changes, and only with the value the write makes there. That is the paths written, their ancestors down from the document, and every path below them in the written values.
+- **Not inherited:** a `.validate` at a path does not apply below it.
+- **No access:** it cannot grant access. A write needs a `.write` that allows it, and every `.validate` of the paths it changes.
+- **Absent rules:** a path without a `.validate` rule is valid. Unknown children are allowed unless a rule refuses them, as with `"$other": {".validate": false}`.
+- **Deletes:** a path whose new value is `null` is not validated, as in Firebase, so a delete is checked by `.write` only.
+
+A write that a `.validate` refuses is a `401` with `{"error": "Permission denied"}`, as one that `.write` refuses, and as in Firebase. Admin requests are not checked, as for `.read` and `.write`.
+
+#### Expressions
+
+Phase 6a extends the expressions of 8.2 with the following. Phase 6b adds `.matches()` and `root` ([8.4](#84-regular-expressions-data-in-reads-and-root)). The other methods of Firebase are refused when the rules are saved.
+
+| Kind | What |
+|---|---|
+| Snapshots | `data`: the value at the rule's path before the write. `newData`: the value after the write, with [server values](#6-server-values) replaced by what they write. |
+| Snapshot methods | `val()`; `child(path)`; `parent()`; `exists()`; `hasChild(path)`; `hasChildren()` (whether it is an object); `hasChildren([names])` (whether it has each of them); `isString()`; `isNumber()`; `isBoolean()` |
+| String members | `length`, `contains(s)`, `beginsWith(s)`, `endsWith(s)`, `replace(a, b)`, `toLowerCase()`, `toUpperCase()` |
+| Operators | `+` (numbers, or strings joined), `-`, `*`, `/`, `%`, unary `-`; `<`, `<=`, `>`, `>=`; `? :`; with `==`, `!=`, `===`, `!==`, `&&`, `\|\|` and `!` of 8.2 |
+| Literals | Strings, numbers, `true`, `false`, `null`, and arrays of strings (for `hasChildren`) |
+| `now` | The server's time of the request, in milliseconds since the epoch: the time `{".sv": "timestamp"}` writes |
+
+**Values and types**
+- **`val()`** returns the value as it is stored ([2.3](#23-values)), so an array is an object keyed by its indices.
+- **`child()` and `hasChild()`** take a path, which can be built with `+`, as `data.child('members/' + auth.uid)`.
+- **Comparisons:** `<`, `<=`, `>` and `>=` compare numbers with numbers and strings with strings. Values of other types are not comparable: the comparison is false.
+
+**Errors are false.** An expression that fails is false, as in Firebase, for example:
+- a string method of a value that is not a string;
+- `val()` of an object, compared with a number;
+- arithmetic on a value that is not a number.
+
+**Scope**
+- **`data` and `newData`** are used in `.write` and `.validate`. `data` can be used in `.read` too, from phase 6b ([8.4](#84-regular-expressions-data-in-reads-and-root)). `newData` cannot.
+- **The document:** rules with snapshots are of paths at depth 2 and deeper. `.validate`, and `.write` rules that use `data` or `newData`, at the root or on a top-level key are refused when the rules are saved.
+- **`parent()`** stops at the document: above it, it is a snapshot whose methods fail, so a rule that uses it is false.
+
+#### When rules are checked
+
+Every write of a document goes through the update of [5](#5-conditional-requests): read the document, compute the new document, write it if the document has not changed since, and start again if it has. The rules are checked in the second step:
+
+1. `.write`, for each path the write names, with `data` and `newData` of the document as read and as it would be written.
+2. `.validate`, for each path whose value changes, with `newData`.
+
+So a check and the write it allows are atomic: a write made in between makes the update start again, and the rules are checked again against the new document.
+
+**Rules that use no snapshot** (all the rules of 8.2) are still checked before the request's body is written, as now.
+
+**Writes of several documents** (a `PATCH` across documents, or a write of a whole table) are not atomic across documents ([11](#11-differences-from-firebase)). Their rules are checked twice:
+1. against every document as it is before any is written, so a write that the rules refuse writes nothing;
+2. again, atomically, as each document is written.
+
+Only a change made by another write between the two checks can leave such a write partly made.
+
+**A write of a whole table**, by a `PUT`, or by a `PATCH` naming a table, is checked document by document. Its documents that are not in the new value are deleted, which is not validated. Checking it reads the whole table.
+
+#### Limits
+
+- **Size:** rules are at most 256 KB of JSON, as in Firebase, and an expression at most 4 KB.
+- **Evaluation:** an evaluation that takes more than 10,000 steps (operators, method calls and the segments of `child()` and `hasChild()` paths together) fails, and so is false.
+- **Strings:** a string that a rule makes, with `+` or `replace()`, is at most 64 KB. A longer one fails, so that a rule cannot exhaust the server's memory.
+
+### 8.4 Regular expressions, data in reads, and `root`
+
+Phase 6b. It adds to [8.3](#83-data-in-rules):
+
+#### `.matches()`
+
+`<string>.matches(/<pattern>/<flags>)` is whether the string has a match of the pattern, anywhere unless the pattern is anchored, as JavaScript's `RegExp.test`:
+
+```json
+".validate": "newData.isString() && newData.val().matches(/^[a-z0-9_]{3,20}$/)"
+```
+
+**Patterns** are Firebase's subset of regular expressions:
+- **Characters:** literal characters, `.`, `[…]` and `[^…]` with ranges, and `\d`, `\D`, `\w`, `\W`, `\s`, `\S`, `\t`, `\n`, `\r`, `\uXXXX`. Other escapes are of the character itself.
+- **Anchors:** `^`, `$`, `\b` and `\B`.
+- **Structure:** groups `(…)` and `(?:…)`, and `|`.
+- **Quantifiers:** `*`, `+`, `?`, and `{n}`, `{n,}`, `{n,m}` with numbers up to 100. Lazy quantifiers (`*?`, …) are accepted, and match the same strings.
+- **Flags:** `i`, which ignores case.
+
+Backreferences (`\1`), lookarounds (`(?=`, `(?!`, `(?<`) and named groups are refused when the rules are saved.
+
+**Bounded time.** Patterns are matched by an automaton, which does not backtrack, so a match takes time in proportion to the string's length and the pattern's size, whatever the pattern. This is unlike the regular expressions of JavaScript or Dart, which a pattern such as `(a+)+$` can make take exponential time.
+- **Size:** a pattern is at most 512 characters, and its automaton (with quantifiers expanded) at most 2,000 states.
+- **Steps:** each character matched is a step of the evaluation's 10,000, so a match of a longer string fails, and so is false.
+
+#### `data` in `.read`
+
+`.read` rules below a top-level key can use `data`: the value at the rule's path. `newData` is refused in `.read`.
+
+```json
+"posts": {"$id": {".read": "data.child('public').val() == true || data.child('author').val() == auth.uid"}}
+```
+
+**Reads:**
+- **One copy of the document:** a read of a path below a top-level key reads its document once. The rules are checked against that copy, and the response comes from the same copy, so the two do not disagree. This holds with `shallow`, queries and ETags too.
+- **Reads above the document:** rules are not filters ([8.2](#82-rules)), so a read of a table or of the root is decided by the rules at its path and above, which cannot use `data`.
+
+**Streams** of a path whose rules use `data`:
+- **When they are checked:** when they are opened, before each event is sent (reading the document again), and when the rules change.
+- **When the rules stop allowing them:** they end with `cancel` once the rules no longer allow the read. The event that made the rules stop allowing it is not sent.
+- **Not atomic:** a stream checks its event against the document as read just after the change, so a change made in between decides.
+
+#### `root`
+
+`root` is a snapshot of the whole database as it is before the write: `root.child('<table>/<id>/…')` reads another document, as in
+
+```json
+".write": "root.child('admins/' + auth.uid).exists()"
+```
+
+**Where:**
+- `root` can be used in `.read`, `.write` and `.validate`, at any depth.
+- It reads documents only: a value of `root` at the root or on a top-level key fails, and so is false. `root.child('admins').child(auth.uid).exists()` reads the document `admins/<uid>`, not the table.
+
+**Atomicity.** `root` is **not atomic** with the write. A document that `root` reads can change between the check and the write, unlike `data`, `newData` and the document written, which [8.3](#83-data-in-rules) checks atomically. Rules where this matters can keep what they read in the document written, or accept it, as with lists of admins that rarely change.
+
+**Cost:**
+- **Documents read:** each document `root` reads is read from the database once per evaluation, as it was then, and an evaluation reads at most 20 documents. An evaluation that would read more fails.
+- **Where documents are read:** for a write, the documents are read during its document's check ([8.3](#83-data-in-rules)). For a read, they are read before the value is returned.
+- **When a rule is decided:** a rule with `root` is never decided before the data is read.
 
 ## 9. Errors
 
@@ -411,7 +566,10 @@ database:
 - **Multi-location writes:** a `PATCH`, or a `PUT` or `DELETE` of a whole table, that touches several documents is not atomic. Each document is written atomically, but a failure can leave some documents written and others not.
 - **Streaming events:** every change is sent as a `put` (Firebase sends a `patch` for a `PATCH`), a whole-table delete is one `put` per document, and filtered streams are not supported.
 - **Queries:** they are evaluated by reading the whole value at the path (see [4.2](#42-filtering)), and indexes are not required for them.
-- **Rules:** only the subset in [8.2](#82-rules) is supported.
+- **Rules:** only the subset in [8.2](#82-rules), [8.3](#83-data-in-rules) and [8.4](#84-regular-expressions-data-in-reads-and-root) is supported. Query-based rules (`query.orderByChild`, …) and `.indexOn` are not supported.
+- **`root`** reads documents, not whole tables, and is not atomic with the write ([8.4](#84-regular-expressions-data-in-reads-and-root)).
+- **Regular expressions** are Firebase's subset, matched without backtracking.
+- **Validation of several documents:** a write of several documents is checked against all of them before any is written, but only each document's own write is atomic with its check ([8.3](#83-data-in-rules)).
 - **Not supported:** priorities (`.priority`, `orderBy="$priority"`), `timeout` and `writeSizeLimit`.
 
 ## 12. Implementation phases
@@ -423,5 +581,7 @@ database:
 | 3 (done) | Streaming |
 | 4 (done) | Tokens and rules. Built after phase A of the [Auth API](auth-spec.md#12-implementation-phases), which issues the tokens. |
 | 5 (done) | `senangin_client`: a Dart client for this API and the Auth API, built on `angel3_client` (see its [README](../packages/senangin_client/README.md)) |
+| 6a (done) | Data in rules: `.validate`, `data` and `newData` in `.write` and `.validate`, snapshot and string methods, operators and `now`, checked atomically per document ([8.3](#83-data-in-rules)) |
+| 6b (done) | `.matches()` with bounded regular expressions; `data` in `.read`, checked on reads and on each event of a stream; `root`, as a check that is not atomic ([8.4](#84-regular-expressions-data-in-reads-and-root)) |
 
 Later, and outside this document: a subset of the Firebase Auth REST API (`identitytoolkit.googleapis.com/v1/accounts:*`), and a file storage API modelled on Cloud Storage for Firebase. The Firestore API is not planned.
