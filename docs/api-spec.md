@@ -1,6 +1,6 @@
 # Senangin REST API Specification
 
-Status: **Draft**. Phases 1 to 4 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`); the parts of later phases are answered with a `400` until they are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
+Status: **Draft**. Phases 1 to 5 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`); the parts of later phases are answered with a `400` until they are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
 
 Senangin serves the [Firebase Realtime Database REST API](https://firebase.google.com/docs/reference/rest/database) on top of RethinkDB. A client written against that API should work against Senangin once its base URL is changed. Where Senangin cannot behave like Firebase, this document says so under **Differences from Firebase**.
 
@@ -422,6 +422,6 @@ database:
 | 2 (done) | Filtering, ETags and conditional writes, server values |
 | 3 (done) | Streaming |
 | 4 (done) | Tokens and rules. Built after phase A of the [Auth API](auth-spec.md#12-implementation-phases), which issues the tokens. |
-| 5 | `senangin_client`: a Dart client for this API, built on `angel3_client` |
+| 5 (done) | `senangin_client`: a Dart client for this API and the Auth API, built on `angel3_client` (see its [README](../packages/senangin_client/README.md)) |
 
 Later, and outside this document: a subset of the Firebase Auth REST API (`identitytoolkit.googleapis.com/v1/accounts:*`), and a file storage API modelled on Cloud Storage for Firebase. The Firestore API is not planned.

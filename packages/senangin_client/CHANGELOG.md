@@ -3,3 +3,9 @@
 ## 1.0.0
 
 * Initial release
+
+### New in 1.0.0
+
+* **Auth:** Sign-up and sign-in (email and password, anonymous, custom tokens, email links, identity providers' credentials), the account (profile, password, linking, unlinking, deletion), and email actions. ID tokens are refreshed before they expire, and sessions can be kept by a `SessionStorage`.
+* **Database:** References with `get`, `set`, `update`, `push` and `remove`, queries, `shallow`, server values, conditional writes with ETags, and transactions.
+* **Database:** `onValue` and `onEvent` streams, which reconnect when their connection fails or their token expires, and fail when the rules stop allowing them.
