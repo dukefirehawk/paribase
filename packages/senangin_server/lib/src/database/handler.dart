@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:angel3_framework/angel3_framework.dart';
+import 'package:angel3_framework/http.dart' show HttpResponseContext;
 import 'package:http_parser/http_parser.dart';
 import 'package:logging/logging.dart';
 
@@ -12,6 +14,9 @@ import 'query.dart';
 import 'store.dart';
 import 'values.dart';
 import 'values.dart' as values show shallow;
+
+/// Returned by [DatabaseApi._handle] for a stream, which is already sent.
+const _streamed = Object();
 
 final _callbackName = RegExp(
   r'^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$',
@@ -29,12 +34,17 @@ class DatabaseApi {
   /// The largest request body, in bytes.
   final int maxBodyBytes;
 
+  /// How long a stream can be without events before a `keep-alive` event is
+  /// sent.
+  final Duration keepAliveInterval;
+
   final PushIdGenerator _pushIds;
   final Logger _logger;
 
   DatabaseApi(
     this.store, {
     this.maxBodyBytes = 16 * 1024 * 1024,
+    this.keepAliveInterval = const Duration(seconds: 30),
     PushIdGenerator? pushIds,
     Logger? logger,
   }) : _pushIds = pushIds ?? PushIdGenerator(),
@@ -53,6 +63,7 @@ class DatabaseApi {
       var keys = parseRequestPath(path)!;
       var method = _method(req, query);
       var response = await _handle(req, res, method, keys, query);
+      if (identical(response, _streamed)) return false;
       await _send(res, response, method: method, query: query, pretty: pretty);
     } on PreconditionFailed catch (e) {
       res.headers['etag'] = etagOf(e.current);
@@ -89,9 +100,8 @@ class DatabaseApi {
         if ((req.headers?.value('accept') ?? '').contains(
           'text/event-stream',
         )) {
-          throw const DatabaseException.badRequest(
-            'Streaming is not supported yet.',
-          );
+          await _stream(req, res, keys, query);
+          return _streamed;
         }
         var shallow = _flag(query, 'shallow');
         var filter = DatabaseQuery.parse(query);
@@ -174,6 +184,109 @@ class DatabaseApi {
 
       default:
         throw DatabaseException(405, 'The method $method is not supported.');
+    }
+  }
+
+  /// Streams the changes at [keys] as server-sent events, until the client
+  /// disconnects or the stream fails.
+  Future<void> _stream(
+    RequestContext req,
+    ResponseContext res,
+    List<String> keys,
+    Map<String, String> query,
+  ) async {
+    if (DatabaseQuery.parse(query) != null) {
+      throw const DatabaseException.badRequest(
+        'Query parameters are not supported on streams yet.',
+      );
+    }
+    if (_flag(query, 'shallow')) {
+      throw const DatabaseException.badRequest(
+        'shallow is not supported on streams.',
+      );
+    }
+    if (res is! HttpResponseContext) {
+      throw const DatabaseException.badRequest(
+        'Streams are only served over HTTP/1.1.',
+      );
+    }
+
+    // The first event is awaited before the response starts, so that an
+    // error before it is an ordinary error response.
+    var events = StreamIterator(_store.watch(keys));
+    if (!await events.moveNext()) {
+      throw StateError('The stream ended before its first event.');
+    }
+
+    // Written to the socket itself: dart:io does not tell a response that its
+    // client disconnected, but the socket ends when it does. Without a length
+    // or chunks, the body is all that comes until the connection closes.
+    var raw = res.detach();
+    raw
+      ..statusCode = 200
+      ..persistentConnection = false;
+    raw.headers
+      ..contentType = ContentType('text', 'event-stream', charset: 'utf-8')
+      ..chunkedTransferEncoding = false
+      ..set('cache-control', 'no-cache');
+    Socket socket;
+    try {
+      socket = await raw.detachSocket(writeHeaders: true);
+    } catch (_) {
+      await events.cancel();
+      rethrow;
+    }
+
+    var closed = false;
+    void close() {
+      if (closed) return;
+      closed = true;
+      events.cancel();
+    }
+
+    socket.listen((_) {}, onDone: close, onError: (Object _) => close());
+
+    // Writes one at a time, as a socket cannot be written to while it is
+    // flushed.
+    Future<void> writing = Future.value();
+    var lastWrite = DateTime.now();
+    void send(String event, Object? data) {
+      lastWrite = DateTime.now();
+      var text = 'event: $event\ndata: ${jsonEncode(data)}\n\n';
+      writing = writing
+          .then((_) async {
+            if (closed) return;
+            socket.write(text);
+            await socket.flush();
+          })
+          .catchError((Object _) => close());
+    }
+
+    void put(PutEvent event) => send('put', {
+      'path': formatPath(event.path),
+      'data': present(event.data),
+    });
+
+    var keepAlive = Timer.periodic(keepAliveInterval ~/ 2, (_) {
+      if (DateTime.now().difference(lastWrite) >= keepAliveInterval) {
+        send('keep-alive', null);
+      }
+    });
+
+    try {
+      put(events.current);
+      while (await events.moveNext()) {
+        put(events.current);
+      }
+    } catch (e, st) {
+      if (!closed) {
+        _logger.warning('Database stream failed: ${formatPath(keys)}', e, st);
+      }
+    } finally {
+      keepAlive.cancel();
+      close();
+      await writing;
+      socket.destroy();
     }
   }
 

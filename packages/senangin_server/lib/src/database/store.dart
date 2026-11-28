@@ -5,6 +5,9 @@ import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 import 'errors.dart';
 import 'values.dart';
 import 'values.dart' as values show shallow;
+import 'watch.dart';
+
+export 'watch.dart' show PutEvent;
 
 /// A write of [value] at the path of [keys], which has at least one key.
 ///
@@ -65,6 +68,11 @@ abstract class DatabaseStore {
   /// its increments resolved in the same operation, but the writes of several
   /// documents are not. [PathWrite.ifMatch] is not supported on a table.
   Future<List<Object?>> write(List<PathWrite> writes);
+
+  /// Follows the value at the path of [keys]: the first event is a `put` at
+  /// `/` with the whole value, and each after it a `put` of a change. The
+  /// stream ends only with an error, or when its subscription is cancelled.
+  Stream<PutEvent> watch(List<String> keys);
 }
 
 /// Stores the tree in RethinkDB: each child of the root is a table, and each
@@ -72,6 +80,9 @@ abstract class DatabaseStore {
 class RethinkStore implements DatabaseStore {
   final Connection connection;
   final RethinkDb r;
+
+  /// The database of [connection], whose tables [watch] follows.
+  final String database;
 
   /// Whether a write under a table that does not exist creates it. If not,
   /// the write fails with a `404`.
@@ -84,11 +95,20 @@ class RethinkStore implements DatabaseStore {
   RethinkStore(
     this.connection,
     this.r, {
+    required this.database,
     this.autoCreateTables = false,
     this.maxAttempts = 50,
   });
 
   static const _conflict = 'senangin:conflict';
+
+  /// [table] of [database].
+  Table _table(String table) => r.db(database).table(table);
+
+  /// The tables being created, by name: RethinkDB lets concurrent
+  /// `tableCreate`s of one name make several tables, so the writes of this
+  /// store that find a table missing wait for one creation.
+  final _creating = <String, Future<void>>{};
 
   @override
   Future<Object?> read(List<String> keys, {bool shallow = false}) async {
@@ -107,7 +127,7 @@ class RethinkStore implements DatabaseStore {
 
     Map? document;
     try {
-      document = await r.table(keys[0]).get(keys[1]).run(connection) as Map?;
+      document = await _table(keys[0]).get(keys[1]).run(connection) as Map?;
     } on ReqlOpFailedError catch (e) {
       if (_isMissingTable(e)) return null;
       rethrow;
@@ -115,6 +135,10 @@ class RethinkStore implements DatabaseStore {
     var value = getAt(document?['value'], keys.sublist(2));
     return shallow ? values.shallow(value) : value;
   }
+
+  @override
+  Stream<PutEvent> watch(List<String> keys) =>
+      RethinkWatch(connection, r, database, keys).stream;
 
   @override
   Future<List<Object?>> write(List<PathWrite> writes) async {
@@ -181,12 +205,19 @@ class RethinkStore implements DatabaseStore {
   }
 
   Future<List<String>> _tables() async {
-    var tables = (await r.tableList().run(connection) as List).cast<String>();
-    return tables.where((t) => !t.startsWith('_')).toList()..sort();
+    List tables;
+    try {
+      tables = await r.db(database).tableList().run(connection) as List;
+    } on ReqlOpFailedError catch (e) {
+      if (_isMissingTable(e)) return const [];
+      rethrow;
+    }
+    return tables.cast<String>().where((t) => !t.startsWith('_')).toList()
+      ..sort();
   }
 
   Future<bool> _isEmpty(String table) async =>
-      await r.table(table).hasFields('value').isEmpty().run(connection) as bool;
+      await _table(table).hasFields('value').isEmpty().run(connection) as bool;
 
   Future<Map<String, Object?>?> _readTable(
     String table, {
@@ -196,8 +227,7 @@ class RethinkStore implements DatabaseStore {
     try {
       if (shallow) {
         var rows =
-            await r
-                    .table(table)
+            await _table(table)
                     .hasFields('value')
                     .map(
                       (doc) => [
@@ -216,7 +246,7 @@ class RethinkStore implements DatabaseStore {
           if (row[1] != null) result[row[0] as String] = row[1];
         }
       } else {
-        var cursor = await r.table(table).run(connection) as Cursor;
+        var cursor = await _table(table).run(connection) as Cursor;
         await for (var document in cursor) {
           document as Map;
           // Documents without a value, as those written by other means than
@@ -234,7 +264,7 @@ class RethinkStore implements DatabaseStore {
 
   /// Replaces every document of [table] by the children of [value].
   Future<void> _replaceTable(String table, Map? value) async {
-    await r.table(table).delete().run(connection);
+    await _table(table).delete().run(connection);
     if (value == null) return;
     var documents = [
       for (var MapEntry(:key, :value) in value.entries)
@@ -244,8 +274,7 @@ class RethinkStore implements DatabaseStore {
     for (var i = 0; i < documents.length; i += 1000) {
       var batch = documents.sublist(i, (i + 1000).clamp(0, documents.length));
       _check(
-        await r
-                .table(table)
+        await _table(table)
                 .insert(batch, {'conflict': 'replace'})
                 .run(connection)
             as Map,
@@ -262,24 +291,20 @@ class RethinkStore implements DatabaseStore {
     Object? Function(Object? old) transform,
   ) async {
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
-      var old = await r.table(table).get(id).run(connection) as Map?;
+      var old = await _table(table).get(id).run(connection) as Map?;
       var value = transform(old?['value']);
 
       Map result;
       if (old == null) {
         if (value == null) return;
-        result =
-            await r
-                    .table(table)
-                    .insert({'id': id, 'value': value})
-                    .run(connection)
-                as Map;
+        result = await _table(
+          table,
+        ).insert({'id': id, 'value': value}).run(connection) as Map;
         if (_isError(result, startsWith: 'Duplicate primary key')) continue;
       } else {
         var replacement = value == null ? null : {'id': id, 'value': value};
         result =
-            await r
-                    .table(table)
+            await _table(table)
                     .get(id)
                     .replace(
                       (row) => r.branch(
@@ -323,17 +348,32 @@ class RethinkStore implements DatabaseStore {
         throw DatabaseException(404, 'The table "$table" does not exist.');
       }
     }
-    try {
-      await r.tableCreate(table).run(connection);
-    } on ReqlOpFailedError catch (e) {
-      if (!e.message.contains('already exists')) rethrow;
-    }
-    await r.table(table).wait().run(connection);
+    // The callback must not return the removed future, which whenComplete
+    // would wait for: the future it completes.
+    await (_creating[table] ??= _createTable(table).whenComplete(() {
+      _creating.remove(table);
+    }));
     await action();
   }
 
+  Future<void> _createTable(String table) async {
+    try {
+      await r.dbCreate(database).run(connection);
+    } on ReqlOpFailedError catch (e) {
+      if (!e.message.contains('already exists')) rethrow;
+    }
+    try {
+      await r.db(database).tableCreate(table).run(connection);
+    } on ReqlOpFailedError catch (e) {
+      if (!e.message.contains('already exists')) rethrow;
+    }
+    await _table(table).wait().run(connection);
+  }
+
+  /// Whether [e] is of a table, or of the database, that does not exist.
   static bool _isMissingTable(RqlError e) =>
-      e.message.startsWith('Table `') && e.message.endsWith('does not exist.');
+      (e.message.startsWith('Table `') || e.message.startsWith('Database `')) &&
+      e.message.endsWith('does not exist.');
 
   static bool _isError(Map result, {required String startsWith}) =>
       (result['errors'] as int? ?? 0) > 0 &&

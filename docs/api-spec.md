@@ -1,6 +1,6 @@
 # Senangin REST API Specification
 
-Status: **Draft**. Phases 1 and 2 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`); the parts of later phases are answered with a `400` until they are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
+Status: **Draft**. Phases 1 to 3 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`); the parts of later phases are answered with a `400` until they are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
 
 Senangin serves the [Firebase Realtime Database REST API](https://firebase.google.com/docs/reference/rest/database) on top of RethinkDB. A client written against that API should work against Senangin once its base URL is changed. Where Senangin cannot behave like Firebase, this document says so under **Differences from Firebase**.
 
@@ -62,8 +62,9 @@ Senangin normalises written values the way Firebase does:
 
 ### 2.4 Tables
 
-- A table is created on the first write under it when `database.auto_create_tables` is `true` in `config/`. It is `true` in `development.yaml`, and `false` otherwise.
-- When the table does not exist and creation is off, a write is a `404` and a read returns `null`.
+- **Automatic creation:** a table is created on the first write under it when `database.auto_create_tables` is `true` in `config/`. The database is created first if it is missing. The setting is `true` in `development.yaml`, and `false` otherwise.
+- **Concurrent writes to a new table:** RethinkDB lets concurrent `tableCreate`s of one name make several tables of that name. Within one server process, the writes that find a table missing wait for a single creation. Several processes can still race, so in production, create the tables beforehand (`dart bin/migrate.dart up`) and keep automatic creation off.
+- **Missing tables:** when the table (or the database) does not exist and creation is off, a write is a `404` and a read returns `null`.
 
 ## 3. Methods
 
@@ -240,26 +241,54 @@ event: keep-alive
 data: null
 ```
 
+The response is `200` with `Content-Type: text/event-stream` and `Cache-Control: no-cache`, and stays open until the client closes it.
+
 | Event | Data | Sent |
 |---|---|---|
 | `put` | `{"path": <path relative to the URL>, "data": <value>}` | First with the whole value at `/`, then for each change; the value `null` means deleted |
 | `patch` | `{"path": …, "data": {<child>: <value>, …}}` | Not sent by v1: every change is a `put` |
 | `keep-alive` | `null` | Every 30 seconds without other events |
-| `cancel` | `"<reason>"` | When the rules stop allowing the read; the stream then closes |
-| `auth_revoked` | `"<reason>"` | When the token expires; the stream then closes, and the client reconnects with a new token |
+| `cancel` | `"<reason>"` | With [rules](#8-authentication-and-rules), when they stop allowing the read; the stream then closes. Not sent before phase 4. |
+| `auth_revoked` | `"<reason>"` | With [tokens](#81-tokens), when the token expires; the stream then closes, and the client reconnects with a new token. Not sent before phase 4. |
 
-The stream follows a RethinkDB changefeed, so it reports every change, including changes made directly in the database:
+- **Errors before the stream starts** (an invalid path, query parameters or `shallow` on a stream, the database not being available) are ordinary JSON error responses.
+- **Errors after the stream started:** the server closes the stream, and the client reconnects.
+- **Query parameters** on streams are a `400` in v1. Following a filtered window, in which children enter and leave as the data changes, is left for later.
 
-| Depth | Changefeed | Events |
+### 7.1 Changefeeds
+
+Each stream follows RethinkDB changefeeds, so it reports every change, including changes made by other instances of the server or directly in the database:
+
+| Depth | Changefeed | Events after the first |
 |---|---|---|
-| 0 | `changes()` of every table, merged with `union` | `put` at `/<table>/<id>` |
-| 1 | `table.changes({includeInitial: false})` | `put` at `/<id>` with `new_val.value` (`null` when deleted) |
+| 0 | One `table.changes()` per table of the database | `put` at `/<table>/<id>` |
+| 1 | `table.changes()` | `put` at `/<id>` with `new_val.value` (`null` when deleted) |
 | 2 | `table.get(id).changes()` | `put` at `/` |
-| 3+ | `table.get(id).changes()`, keeping only changes to the nested field | `put` at `/` |
+| 3+ | `table.get(id).changes()` | `put` at `/` with the nested value, sent only when it changed |
 
-- The initial `put` is read before the changefeed starts, and changes made in between are delivered after it.
-- A root stream does not see tables created after it was opened.
-- Query parameters on streams are a `400` in v1.
+**The first event.** Every feed is opened with `{include_initial: true, include_states: true}`. RethinkDB then sends the current documents, a `{"state": "ready"}` marker, and the changes after them, with no change lost or repeated between the two. The server collects the documents up to the marker into the first `put`. When a stream follows several feeds (at the root), the first `put` is sent once every feed is ready. A change that arrives before then is folded into it.
+
+**Tables that come and go.** Each stream also follows `rethinkdb.table_config`, filtered to the database (and to the table, below the root). This tells it when a table is created and when one is dropped:
+
+- When a table is created, its feed is opened, and its first documents are sent as a `put`: at `/<table>` for the root, and at `/` below it.
+- When a table is dropped, its feed ends, and a `put` of `null` is sent at its path: `/<table>` for the root, `/` below it.
+- A stream on a table, or on a path in one, that does not exist yet starts with `null`, and follows the table once it is created.
+
+Following `rethinkdb.table_config` needs read access to the `rethinkdb` system database, which the `admin` user has.
+
+Two details of `rethinkdb.table_config` shape how the server uses it:
+
+- **Its results lag.** The feed's initial results can miss a table created just before, and it can tell of the drop of a table after a new table of the same name was created. So:
+  - The stream opens the feed (without `include_initial`), waits for its `ready` state, and only then lists the tables with `tableList()`. No table created in between is missed.
+  - Tables are told apart by their id (`table.info()`), and the drop of a table whose id is not the one followed is ignored.
+  - When the followed table is dropped, the stream checks for a table of that name created since.
+- **New tables are not ready at once.** A table just created cannot be followed until it is ready, so the stream waits for it (`table.wait()`) before opening its feed.
+
+**Values.** Events carry values as [responses](#23-values) do: documents without a `value` field are left out, and arrays are sent as arrays. A whole-table `DELETE` is sent as one `put` of `null` per document, not as one event for the table.
+
+**Clean-up.** When the client disconnects, its feeds are closed. `dart:io` does not tell a response that its client disconnected, so the server takes the connection's socket (`HttpResponse.detachSocket`) after the headers, and writes the events to it. The response has no length and no chunks, and `Connection: close`: the body is everything until the connection closes. The socket ends as soon as the client closes it.
+
+**One feed per stream.** Each stream has its own feeds, so its first `put` and the changes after it are consistent. One feed per table per server process, shared by every stream on that table, would cost the database less with many listeners. But a stream joining a running feed would have to read its snapshot separately, and could not tell which of the feed's changes the snapshot already holds: replaying them could briefly send an older value. Sharing feeds is left for later, if the number of streams needs it, together with keeping the table in memory to take the snapshots from.
 
 ## 8. Authentication and rules
 
@@ -325,7 +354,7 @@ database:
 
 - **Table keys:** the first key of a path is limited to `[A-Za-z0-9_]`, up to 64 characters, and keys starting with `_` are reserved. Document keys are limited to 127 bytes.
 - **Multi-location writes:** a `PATCH`, or a `PUT` or `DELETE` of a whole table, that touches several documents is not atomic. Each document is written atomically, but a failure can leave some documents written and others not.
-- **Streaming events:** every change is sent as a `put`, and filtered streams are not supported.
+- **Streaming events:** every change is sent as a `put` (Firebase sends a `patch` for a `PATCH`), a whole-table delete is one `put` per document, and filtered streams are not supported.
 - **Queries:** they are evaluated by reading the whole value at the path (see [4.2](#42-filtering)), and indexes are not required for them.
 - **Rules:** only the subset in [8.2](#82-rules) is supported.
 - **Not supported:** priorities (`.priority`, `orderBy="$priority"`), `timeout` and `writeSizeLimit`.
@@ -336,7 +365,7 @@ database:
 |---|---|
 | 1 (done) | Routing, paths, `GET`/`PUT`/`POST`/`PATCH`/`DELETE`, push IDs, value normalisation, `print`, `shallow`, method override, errors |
 | 2 (done) | Filtering, ETags and conditional writes, server values |
-| 3 | Streaming |
+| 3 (done) | Streaming |
 | 4 | Tokens and rules |
 | 5 | `senangin_client`: a Dart client for this API, built on `angel3_client` |
 

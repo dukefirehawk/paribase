@@ -3,12 +3,14 @@ import 'dart:async';
 import 'package:angel3_framework/angel3_framework.dart';
 import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 
+import '../config/plugins/rethinkdb.dart' show databaseName;
 import 'handler.dart';
 import 'store.dart';
 
 export 'errors.dart';
 export 'handler.dart';
 export 'store.dart';
+export 'watch.dart';
 
 /// Serves the Firebase Realtime Database REST API (`docs/api-spec.md`) at
 /// every path ending in `.json`, if `enabled` is set in the `database`
@@ -28,6 +30,7 @@ Future<void> configureServer(Angel app) async {
     store = RethinkStore(
       app.container.make<Connection>(),
       app.container.make<RethinkDb>(),
+      database: databaseName(app.configuration),
       autoCreateTables: config['auto_create_tables'] == true,
     );
   }

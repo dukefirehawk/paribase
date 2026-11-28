@@ -10,25 +10,7 @@ import 'package:senangin_server/src/database/database.dart';
 import 'package:senangin_server/src/database/values.dart';
 import 'package:test/test.dart';
 
-/// The tree in memory, to test the API without a database.
-class MemoryStore implements DatabaseStore {
-  Object? root;
-
-  @override
-  Future<Object?> read(List<String> keys, {bool shallow = false}) async {
-    var value = getAt(root, keys);
-    return shallow ? _shallow(value) : value;
-  }
-
-  @override
-  Future<List<Object?>> write(List<PathWrite> writes) async {
-    var result = applyWrites(root, writes);
-    root = result.value;
-    return result.written;
-  }
-}
-
-Object? _shallow(Object? value) => shallow(value);
+import 'memory_store.dart';
 
 const testDatabase = 'senangin_test';
 
@@ -76,14 +58,15 @@ void main() async {
     }
 
     apiTests(
-      () async => RethinkStore(db, r, autoCreateTables: true),
+      () async =>
+          RethinkStore(db, r, database: testDatabase, autoCreateTables: true),
       clear: clear,
     );
 
     test('without automatic table creation, a write to a new table is a '
         '404', () async {
-      var client = await _client(RethinkStore(db, r));
-      await clear(RethinkStore(db, r));
+      var client = await _client(RethinkStore(db, r, database: testDatabase));
+      await clear(RethinkStore(db, r, database: testDatabase));
       var response = await client.put(
         Uri.parse('/users/alice.json'),
         body: '1',
@@ -101,8 +84,56 @@ void main() async {
       await client.close();
     });
 
+    test(
+      'without the database, reads are null and a write creates it',
+      () async {
+        const missing = 'senangin_test_missing';
+        if ((await r.dbList().run(db) as List).contains(missing)) {
+          await r.dbDrop(missing).run(db);
+        }
+        var client = await _client(
+          RethinkStore(db, r, database: missing, autoCreateTables: true),
+        );
+        expect(await _get(client, '/.json'), isNull);
+        expect(await _get(client, '/users/alice.json'), isNull);
+        expect(
+          await client.put(Uri.parse('/users/alice.json'), body: '1'),
+          hasStatus(200),
+        );
+        expect(await _get(client, '/.json'), {
+          'users': {'alice': 1},
+        });
+        await r.dbDrop(missing).run(db);
+        await client.close();
+      },
+    );
+
+    test('concurrent writes to a new table create it once', () async {
+      var store = RethinkStore(
+        db,
+        r,
+        database: testDatabase,
+        autoCreateTables: true,
+      );
+      var client = await _client(store);
+      await clear(store);
+      await client.patch(
+        Uri.parse('/users.json'),
+        body: jsonEncode({for (var i = 0; i < 10; i++) 'u$i': i}),
+      );
+      var tables = await r.tableList().run(db) as List;
+      expect(tables, ['users']);
+      expect(await _get(client, '/users.json'), hasLength(10));
+      await client.close();
+    });
+
     test('concurrent writes to one document are all kept', () async {
-      var store = RethinkStore(db, r, autoCreateTables: true);
+      var store = RethinkStore(
+        db,
+        r,
+        database: testDatabase,
+        autoCreateTables: true,
+      );
       var client = await _client(store);
       await clear(store);
       await client.put(Uri.parse('/counters/a.json'), body: '{"start": 0}');
@@ -119,7 +150,12 @@ void main() async {
     });
 
     test('documents without a value are not part of the tree', () async {
-      var store = RethinkStore(db, r, autoCreateTables: true);
+      var store = RethinkStore(
+        db,
+        r,
+        database: testDatabase,
+        autoCreateTables: true,
+      );
       var client = await _client(store);
       await clear(store);
       await client.put(Uri.parse('/greetings/a.json'), body: '"Hi"');
@@ -135,7 +171,12 @@ void main() async {
     });
 
     test('stores each child of a table as a document', () async {
-      var store = RethinkStore(db, r, autoCreateTables: true);
+      var store = RethinkStore(
+        db,
+        r,
+        database: testDatabase,
+        autoCreateTables: true,
+      );
       var client = await _client(store);
       await clear(store);
       await client.put(
@@ -492,13 +533,6 @@ void apiTests(
         400,
         'orderBy must be defined when other query parameters are defined.',
       ),
-    );
-    expect(
-      await client.get(
-        Uri.parse('/users.json'),
-        headers: {'accept': 'text/event-stream'},
-      ),
-      isError(400, 'Streaming is not supported yet.'),
     );
     expect(
       await client.put(

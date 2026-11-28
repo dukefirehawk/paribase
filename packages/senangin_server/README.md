@@ -153,10 +153,13 @@ curl -X PATCH -d '{"users/alice/age": 30}' http://localhost:3000/.json
 curl 'http://localhost:3000/users.json?print=pretty'
 curl 'http://localhost:3000/users.json?orderBy="age"&startAt=18&limitToFirst=10'
 curl -X PUT -d '{".sv": {"increment": 1}}' http://localhost:3000/counters/visits.json
+
+# Follow the changes to a table, as server-sent events
+curl -N -H 'Accept: text/event-stream' http://localhost:3000/users.json
 curl -X DELETE http://localhost:3000/users/alice.json
 ```
 
-It has no authentication yet, so it is turned on only by `enabled` in the `database` section of `config/development.yaml`. Keep it off on a server others can reach. Streaming and rules are not implemented yet: see the [phases](../../docs/api-spec.md#12-implementation-phases) of the specification.
+It has no authentication yet, so it is turned on only by `enabled` in the `database` section of `config/development.yaml`. Keep it off on a server others can reach. Rules are not implemented yet: see the [phases](../../docs/api-spec.md#12-implementation-phases) of the specification.
 
 ## Resources
 
