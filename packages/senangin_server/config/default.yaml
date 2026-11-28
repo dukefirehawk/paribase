@@ -12,4 +12,13 @@ rethinkdb:
   password: ""
   # How long to wait for the database when the server starts.
   timeout_in_seconds: 30
-jwt_secret: "ovfIEfDmtRLnujy9p4uOJlNnbf9I9CsO"
+jwt_secret: "ovfIEfDmtRLnujy9p4uOJlNnbf9I9CsO"# The Firebase Realtime Database REST API (docs/api-spec.md), at every path
+# ending in `.json`. It has no authentication yet: anyone who can reach the
+# server can read and write the whole database, so keep it off where others
+# can reach the server.
+database:
+  enabled: false
+  # Create a table on the first write under it.
+  auto_create_tables: false
+  # The largest request body, in bytes.
+  max_body_bytes: 16777216

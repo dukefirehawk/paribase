@@ -142,6 +142,20 @@ app.findHookedService('api/greetings')!.afterCreated.listen((event) {
 });
 ```
 
+## The database API
+
+In development, the server also serves the [Firebase Realtime Database REST API](../../docs/api-spec.md) at every path ending in `.json`: each child of the root is a table, and each child of a table a document.
+
+```bash
+curl -X PUT -d '{"name": "Alice"}' http://localhost:3000/users/alice.json
+curl -X POST -d '{"text": "Hi"}' http://localhost:3000/messages.json
+curl -X PATCH -d '{"users/alice/age": 30}' http://localhost:3000/.json
+curl 'http://localhost:3000/users.json?print=pretty'
+curl -X DELETE http://localhost:3000/users/alice.json
+```
+
+It has no authentication yet, so it is turned on only by `enabled` in the `database` section of `config/development.yaml`. Keep it off on a server others can reach. Queries, ETags, server values, streaming and rules are not implemented yet: see the [phases](../../docs/api-spec.md#12-implementation-phases) of the specification.
+
 ## Resources
 
 Visit the [Developer Guide](https://angel3-docs.dukefirehawk.com/guides) for dozens of guides and resources, including video tutorials, to get up and running as quickly as possible with Angel3.

@@ -9,8 +9,9 @@
 This repository is a **monorepo** organised as a [Dart pub workspace](https://dart.dev/tools/pub/workspaces) and managed with [Melos](https://pub.dev/packages/melos).
 
 - **Packages**: Located in the `packages/` directory. None are published (`publish_to: none`).
-  - `senangin_server`: The Angel3 server. It serves RethinkDB tables as REST services through `angel3_rethinkdb`, and tells WebSocket clients (`/ws`) of every change through the tables' changefeeds. Entry points are in `bin/` (`dev.dart` with hot reload, `prod.dart`, and `migrate.dart`, which creates the database and the tables listed in `lib/src/services/services.dart`). Configuration is in `config/` (`default.yaml`, `development.yaml`, `production.yaml`), selected by `ANGEL_ENV`. Container files are `Containerfile` and `contrib/deployment/`.
+  - `senangin_server`: The Angel3 server. It serves RethinkDB tables as REST services through `angel3_rethinkdb`, and tells WebSocket clients (`/ws`) of every change through the tables' changefeeds. Entry points are in `bin/` (`dev.dart` with hot reload, `prod.dart`, and `migrate.dart`, which creates the database and the tables listed in `lib/src/services/services.dart`). Configuration is in `config/` (`default.yaml`, `development.yaml`, `production.yaml`), selected by `ANGEL_ENV`. Container files are `Containerfile` and `contrib/deployment/`. `lib/src/database/` serves the Firebase Realtime Database REST API of `docs/api-spec.md` at paths ending in `.json` (`DatabaseApi` handles the requests, `RethinkStore` maps the JSON tree onto tables and documents).
   - `senangin_client`: Client library for the server. Currently blank.
+- **API specification**: `docs/api-spec.md` specifies the Firebase Realtime Database–compatible REST API the server is being built to serve. Keep it in step with the implementation.
 - **Workspace**: The root `pubspec.yaml` lists every package under `workspace:`, and each package declares `resolution: workspace`, so a single `dart pub get` at the root resolves all packages together into one `pubspec.lock`. New packages must be added to `workspace:` in the root `pubspec.yaml`. Melos is configured under the `melos:` key of the same file; there is no `melos.yaml`.
 
 ## Technology Stack & Requirements
@@ -25,7 +26,7 @@ This repository is a **monorepo** organised as a [Dart pub workspace](https://da
 
 - **Setup**: Run `dart pub get` at the repository root.
 - **Melos scripts**: `melos run analyze` runs `dart analyze` in every package; `melos run test` runs `dart test` in every package that has a `test/` directory. Use `melos exec -- <command>` for anything else.
-- **Running tests**: Run `dart test` from the package's directory. The `senangin_server` tests do not need a running database; they check that the services answer `503 Service Unavailable` without one.
+- **Running tests**: Run `dart test` from the package's directory. The `senangin_server` tests do not need a running database; they check that the services answer `503 Service Unavailable` without one. `test/database/api_test.dart` runs the database API's tests against an in-memory store, and again against RethinkDB on `RETHINKDB_HOST` (default `localhost`) port 28015, in a `senangin_test` database it creates and drops; without a reachable RethinkDB, those are skipped. Start one with `podman run --rm -p 28015:28015 docker.io/library/rethinkdb:2.4`.
 - **Running the server**: From `packages/senangin_server`, run `dart bin/migrate.dart up`, then `dart --observe bin/dev.dart`. The server reads `config/`, `views/` and `web/` relative to the current directory. `RETHINKDB_HOST`, `RETHINKDB_USERNAME` and `RETHINKDB_PASSWORD` override the `rethinkdb` section of the configuration.
 - **Secrets**: `jwt_secret` in `config/` signs the app's tokens. Do not commit real secrets.
 - **READMEs**: Code samples in a README must compile against the current API, and dependency snippets use the current version.

@@ -1,2 +1,6 @@
 # Development-only server configuration.
 debug: true
+database:
+  enabled: true
+  auto_create_tables: true
+  max_body_bytes: 16777216

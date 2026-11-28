@@ -1,0 +1,538 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:angel3_framework/angel3_framework.dart';
+import 'package:angel3_test/angel3_test.dart';
+import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
+import 'package:http/http.dart' as http;
+import 'package:senangin_server/src/database/database.dart';
+import 'package:senangin_server/src/database/values.dart';
+import 'package:test/test.dart';
+
+/// The tree in memory, to test the API without a database.
+class MemoryStore implements DatabaseStore {
+  Object? root;
+
+  @override
+  Future<Object?> read(List<String> keys, {bool shallow = false}) async {
+    var value = getAt(root, keys);
+    return shallow ? _shallow(value) : value;
+  }
+
+  @override
+  Future<void> write(List<PathWrite> writes) async {
+    for (var write in writes) {
+      root = setAt(root, write.keys, write.value);
+    }
+  }
+}
+
+Object? _shallow(Object? value) => shallow(value);
+
+const testDatabase = 'senangin_test';
+
+/// Runs the API's tests against the tree in memory, and against RethinkDB on
+/// `RETHINKDB_HOST` (default `localhost`) port 28015, in the database
+/// `senangin_test`, if it can be reached.
+void main() async {
+  group('MemoryStore', () {
+    apiTests(() async => MemoryStore(), clear: (_) async {});
+  });
+
+  Connection? connection;
+  var r = RethinkDb();
+  try {
+    connection = await r
+        .connect(host: Platform.environment['RETHINKDB_HOST'] ?? 'localhost')
+        .timeout(const Duration(seconds: 2));
+  } catch (_) {
+    // Not reachable: its tests are skipped.
+  }
+
+  group('RethinkStore', () {
+    // Used only when the database is reachable: otherwise the tests are
+    // skipped.
+    late final db = connection!;
+
+    setUpAll(() async {
+      var databases = await r.dbList().run(db) as List;
+      if (databases.contains(testDatabase)) {
+        await r.dbDrop(testDatabase).run(db);
+      }
+      await r.dbCreate(testDatabase).run(db);
+      db.use(testDatabase);
+    });
+
+    tearDownAll(() async {
+      await r.dbDrop(testDatabase).run(db);
+      db.close();
+    });
+
+    Future<void> clear(DatabaseStore _) async {
+      for (var table in await r.tableList().run(db) as List) {
+        await r.tableDrop(table).run(db);
+      }
+    }
+
+    apiTests(
+      () async => RethinkStore(db, r, autoCreateTables: true),
+      clear: clear,
+    );
+
+    test('without automatic table creation, a write to a new table is a '
+        '404', () async {
+      var client = await _client(RethinkStore(db, r));
+      await clear(RethinkStore(db, r));
+      var response = await client.put(
+        Uri.parse('/users/alice.json'),
+        body: '1',
+      );
+      expect(response, hasStatus(404));
+      expect(jsonDecode(response.body), {
+        'error': 'The table "users" does not exist.',
+      });
+      // A delete of a table that does not exist is no error.
+      expect(
+        await client.delete(Uri.parse('/users/alice.json')),
+        hasStatus(200),
+      );
+      expect(await _get(client, '/users.json'), isNull);
+      await client.close();
+    });
+
+    test('concurrent writes to one document are all kept', () async {
+      var store = RethinkStore(db, r, autoCreateTables: true);
+      var client = await _client(store);
+      await clear(store);
+      await client.put(Uri.parse('/counters/a.json'), body: '{"start": 0}');
+      var responses = await Future.wait([
+        for (var i = 0; i < 20; i++)
+          client.patch(Uri.parse('/counters/a.json'), body: '{"n$i": $i}'),
+      ]);
+      for (var response in responses) {
+        expect(response, hasStatus(200));
+      }
+      var value = await _get(client, '/counters/a.json') as Map;
+      expect(value, hasLength(21));
+      await client.close();
+    });
+
+    test('documents without a value are not part of the tree', () async {
+      var store = RethinkStore(db, r, autoCreateTables: true);
+      var client = await _client(store);
+      await clear(store);
+      await client.put(Uri.parse('/greetings/a.json'), body: '"Hi"');
+      await r
+          .table('greetings')
+          .insert({'id': 'b', 'message': 'Hello'})
+          .run(db);
+      expect(await _get(client, '/greetings.json'), {'a': 'Hi'});
+      expect(await _get(client, '/greetings.json?shallow=true'), {'a': 'Hi'});
+      await client.delete(Uri.parse('/greetings/a.json'));
+      expect(await _get(client, '/.json?shallow=true'), isNull);
+      await client.close();
+    });
+
+    test('stores each child of a table as a document', () async {
+      var store = RethinkStore(db, r, autoCreateTables: true);
+      var client = await _client(store);
+      await clear(store);
+      await client.put(
+        Uri.parse('/users.json'),
+        body: '{"alice": {"name": "Alice"}, "bob": 2}',
+      );
+      var documents = await r.table('users').orderBy('id').run(db) as List;
+      expect(documents, [
+        {
+          'id': 'alice',
+          'value': {'name': 'Alice'},
+        },
+        {'id': 'bob', 'value': 2},
+      ]);
+      await client.close();
+    });
+  }, skip: connection == null ? 'RethinkDB is not reachable' : false);
+}
+
+Future<TestClient> _client(DatabaseStore? store, {int? maxBodyBytes}) async {
+  var app = Angel();
+  var api = DatabaseApi(store, maxBodyBytes: maxBodyBytes ?? 16 * 1024 * 1024);
+  app.fallback(api.handleRequest);
+  app.fallback((req, res) => 'not the database');
+  return connectTo(app);
+}
+
+Future<Object?> _get(http.Client client, String path) async {
+  var response = await client.get(Uri.parse(path));
+  expect(response, hasStatus(200), reason: response.body);
+  return jsonDecode(response.body);
+}
+
+void apiTests(
+  Future<DatabaseStore> Function() makeStore, {
+  required Future<void> Function(DatabaseStore) clear,
+}) {
+  late DatabaseStore store;
+  late TestClient client;
+
+  setUp(() async {
+    store = await makeStore();
+    await clear(store);
+    client = await _client(store);
+  });
+
+  tearDown(() => client.close());
+
+  Future<http.Response> put(String path, Object? value) =>
+      client.put(Uri.parse(path), body: jsonEncode(value));
+  Future<http.Response> patch(String path, Object? value) =>
+      client.patch(Uri.parse(path), body: jsonEncode(value));
+  Future<Object?> get(String path) => _get(client, path);
+
+  Matcher isError(int status, [Object? message]) => allOf(
+    hasStatus(status),
+    isA<http.Response>().having(
+      (r) => jsonDecode(r.body),
+      'error',
+      message == null ? contains('error') : {'error': message},
+    ),
+  );
+
+  test('a missing value is null', () async {
+    expect(await get('/.json'), isNull);
+    expect(await get('/users.json'), isNull);
+    expect(await get('/users/alice.json'), isNull);
+    expect(await get('/users/alice/name.json'), isNull);
+  });
+
+  test('PUT writes at every depth, and GET reads it', () async {
+    var response = await put('/users/alice.json', {
+      'name': 'Alice',
+      'address': {'city': 'Ipoh'},
+    });
+    expect(response, hasStatus(200));
+    expect(response.headers['content-type'], startsWith('application/json'));
+    expect(jsonDecode(response.body), {
+      'address': {'city': 'Ipoh'},
+      'name': 'Alice',
+    });
+
+    expect(await put('/users/alice/address/zip.json', '30000'), hasStatus(200));
+    expect(await put('/users/bob.json', 'text'), hasStatus(200));
+
+    expect(await get('/users/alice/address.json'), {
+      'city': 'Ipoh',
+      'zip': '30000',
+    });
+    expect(await get('/users/alice/name.json'), 'Alice');
+    expect(await get('/users.json'), {
+      'alice': {
+        'address': {'city': 'Ipoh', 'zip': '30000'},
+        'name': 'Alice',
+      },
+      'bob': 'text',
+    });
+    expect(await get('/.json'), {
+      'users': {
+        'alice': {
+          'address': {'city': 'Ipoh', 'zip': '30000'},
+          'name': 'Alice',
+        },
+        'bob': 'text',
+      },
+    });
+  });
+
+  test('PUT replaces a value that is not an object by one', () async {
+    await put('/users/alice.json', 'text');
+    await put('/users/alice/name.json', 'Alice');
+    expect(await get('/users/alice.json'), {'name': 'Alice'});
+  });
+
+  test('PUT of null deletes, and removes the objects left empty', () async {
+    await put('/users/alice/address/city.json', 'Ipoh');
+    await put('/users/bob.json', 1);
+    var response = await put('/users/alice/address/city.json', null);
+    expect(response, hasStatus(200));
+    expect(response.body, 'null');
+    expect(await get('/users.json'), {'bob': 1});
+  });
+
+  test('PUT of a table replaces its children', () async {
+    await put('/users/alice.json', 1);
+    await put('/users.json', {'bob': 2, 'carol': 3});
+    expect(await get('/users.json'), {'bob': 2, 'carol': 3});
+    await put('/users.json', null);
+    expect(await get('/users.json'), isNull);
+  });
+
+  test('the value of a table must be an object', () async {
+    expect(await put('/users.json', 'text'), isError(400));
+    expect(await patch('/.json', {'users': 1}), isError(400));
+  });
+
+  test('arrays are stored as objects, and read as arrays', () async {
+    expect(jsonDecode((await put('/lists/a.json', ['x', 'y'])).body), [
+      'x',
+      'y',
+    ]);
+    expect(await get('/lists/a/1.json'), 'y');
+    await put('/lists/a/3.json', 'z');
+    expect(await get('/lists/a.json'), ['x', 'y', null, 'z']);
+    await put('/lists/a/9.json', 'w');
+    expect(await get('/lists/a.json'), {
+      '0': 'x',
+      '1': 'y',
+      '3': 'z',
+      '9': 'w',
+    });
+  });
+
+  test('POST adds a child under a push ID', () async {
+    var response = await client.post(
+      Uri.parse('/messages.json'),
+      body: '{"text": "Hi"}',
+    );
+    expect(response, hasStatus(200));
+    var name = (jsonDecode(response.body) as Map)['name'] as String;
+    expect(name, hasLength(20));
+
+    var second = await client.post(
+      Uri.parse('/messages/$name/replies.json'),
+      body: '"Hello"',
+    );
+    var reply = (jsonDecode(second.body) as Map)['name'] as String;
+    expect(reply.compareTo(name), greaterThan(0));
+
+    expect(await get('/messages.json'), {
+      name: {
+        'replies': {reply: 'Hello'},
+        'text': 'Hi',
+      },
+    });
+  });
+
+  test('PATCH replaces the children it names, and keeps the others', () async {
+    await put('/users/alice.json', {
+      'name': 'Alice',
+      'age': 30,
+      'address': {'city': 'Ipoh', 'zip': '30000'},
+    });
+    var body = {
+      'name': 'Alicia',
+      'address': {'city': 'Kuala Lumpur'},
+      'email': null,
+    };
+    var response = await patch('/users/alice.json', body);
+    expect(response, hasStatus(200));
+    expect(jsonDecode(response.body), body);
+    expect(await get('/users/alice.json'), {
+      'address': {'city': 'Kuala Lumpur'},
+      'age': 30,
+      'name': 'Alicia',
+    });
+  });
+
+  test('PATCH writes several paths, across documents and tables', () async {
+    await put('/users/alice.json', {'name': 'Alice', 'age': 30});
+    await put('/users/bob.json', {'name': 'Bob'});
+    expect(
+      await patch('/.json', {
+        'users/alice/age': 31,
+        'users/bob': null,
+        'users/carol/name': 'Carol',
+        'posts': {'p1': 'Hello'},
+      }),
+      hasStatus(200),
+    );
+    expect(await get('/.json'), {
+      'posts': {'p1': 'Hello'},
+      'users': {
+        'alice': {'age': 31, 'name': 'Alice'},
+        'carol': {'name': 'Carol'},
+      },
+    });
+  });
+
+  test('PATCH must not name a path and its ancestor', () async {
+    expect(
+      await patch('/users.json', {'alice': 1, 'alice/name': 'Alice'}),
+      isError(
+        400,
+        'Path /users/alice is an ancestor of /users/alice/name '
+        'in the same update.',
+      ),
+    );
+    expect(await patch('/users.json', 'text'), isError(400));
+    expect(await patch('/users.json', {}), isError(400));
+    expect(await patch('/users.json', {'a.b': 1}), isError(400));
+    expect(await get('/users.json'), isNull);
+  });
+
+  test('DELETE removes the value at every depth', () async {
+    await put('/users.json', {
+      'alice': {'name': 'Alice', 'age': 30},
+      'bob': {'name': 'Bob'},
+    });
+    var response = await client.delete(Uri.parse('/users/alice/age.json'));
+    expect(response, hasStatus(200));
+    expect(response.body, 'null');
+    expect(await get('/users/alice.json'), {'name': 'Alice'});
+
+    await client.delete(Uri.parse('/users/alice.json'));
+    expect(await get('/users.json'), {
+      'bob': {'name': 'Bob'},
+    });
+
+    await client.delete(Uri.parse('/users.json'));
+    expect(await get('/users.json'), isNull);
+    expect(await client.delete(Uri.parse('/missing/x.json')), hasStatus(200));
+  });
+
+  test('PUT, POST and DELETE at the root are not allowed', () async {
+    expect(await put('/.json', {'users': {}}), isError(405));
+    expect(await client.post(Uri.parse('/.json'), body: '{}'), isError(405));
+    expect(await client.delete(Uri.parse('/.json')), isError(405));
+  });
+
+  test('shallow=true replaces objects by true', () async {
+    await put('/users.json', {
+      'alice': {'name': 'Alice'},
+      'bob': 2,
+    });
+    expect(await get('/users.json?shallow=true'), {'alice': true, 'bob': 2});
+    expect(await get('/.json?shallow=true'), {'users': true});
+    expect(await get('/users/bob.json?shallow=true'), 2);
+    expect(
+      await client.get(Uri.parse('/users.json?shallow=yes')),
+      isError(400),
+    );
+  });
+
+  test('print=pretty indents, and print=silent sends no body', () async {
+    await put('/users/alice.json', {'name': 'Alice'});
+    var response = await client.get(
+      Uri.parse('/users/alice.json?print=pretty'),
+    );
+    expect(response.body, '{\n  "name": "Alice"\n}');
+
+    response = await client.put(
+      Uri.parse('/users/bob.json?print=silent'),
+      body: '1',
+    );
+    expect(response, hasStatus(204));
+    expect(response.body, isEmpty);
+    expect(await get('/users/bob.json'), 1);
+
+    expect(await client.get(Uri.parse('/users.json?print=loud')), isError(400));
+  });
+
+  test('callback wraps the response for JSONP', () async {
+    await put('/users/alice.json', 1);
+    var response = await client.get(
+      Uri.parse('/users/alice.json?callback=app.receive'),
+    );
+    expect(response.body, 'app.receive(1);');
+    expect(
+      response.headers['content-type'],
+      startsWith('application/javascript'),
+    );
+    expect(
+      await client.get(Uri.parse('/users.json?callback=alert(1)')),
+      isError(400),
+    );
+  });
+
+  test('download sends the response as a file', () async {
+    var response = await client.get(
+      Uri.parse('/users.json?download=users.json'),
+    );
+    expect(
+      response.headers['content-disposition'],
+      'attachment; filename="users.json"',
+    );
+  });
+
+  test('a POST can override its method', () async {
+    await put('/users/alice.json', 1);
+    var response = await client.post(
+      Uri.parse('/users/alice.json'),
+      headers: {'X-HTTP-Method-Override': 'DELETE'},
+    );
+    expect(response, hasStatus(200));
+    expect(await get('/users/alice.json'), isNull);
+
+    await client.post(
+      Uri.parse('/users/bob.json?x-http-method-override=PUT'),
+      body: '2',
+    );
+    expect(await get('/users/bob.json'), 2);
+  });
+
+  test('invalid requests are a 400', () async {
+    expect(
+      await client.put(Uri.parse('/users/alice.json'), body: '{oops'),
+      isError(
+        400,
+        "Invalid data; couldn't parse JSON object, array, or "
+        'value.',
+      ),
+    );
+    expect(
+      await client.put(Uri.parse('/users/alice.json'), body: ''),
+      isError(400),
+    );
+    expect(await put('/user-profiles/a.json', 1), isError(400));
+    expect(await put('/users/a%2Eb.json', 1), isError(400));
+    expect(await put('/users/alice.json', {'a.b': 1}), isError(400));
+    expect(
+      await client.get(Uri.parse('/users.json?orderBy="\$key"')),
+      isError(400, '"orderBy" is not supported yet.'),
+    );
+    expect(
+      await client.get(
+        Uri.parse('/users.json'),
+        headers: {'accept': 'text/event-stream'},
+      ),
+      isError(400, 'Streaming is not supported yet.'),
+    );
+    expect(
+      await client.put(
+        Uri.parse('/users/alice.json'),
+        headers: {'if-match': 'x'},
+        body: '1',
+      ),
+      isError(400),
+    );
+    expect(await client.head(Uri.parse('/users.json')), hasStatus(405));
+  });
+
+  test('keys are URL-decoded', () async {
+    await put('/users/a%20b.json', 1);
+    expect(await get('/users.json'), {'a b': 1});
+  });
+
+  test('a path not ending in .json is left to the next handlers', () async {
+    var response = await client.get(Uri.parse('/users'));
+    expect(response.body, '"not the database"');
+  });
+
+  test('a body larger than the limit is a 413', () async {
+    var small = await _client(store, maxBodyBytes: 10);
+    expect(
+      await small.put(Uri.parse('/users/alice.json'), body: '"${'x' * 20}"'),
+      isError(413),
+    );
+    await small.close();
+  });
+
+  test('without a database, requests are a 503', () async {
+    var unavailable = await _client(null);
+    expect(
+      await unavailable.get(Uri.parse('/users.json')),
+      isError(503, 'The database is not available.'),
+    );
+    await unavailable.close();
+  });
+}

@@ -1,0 +1,317 @@
+# Senangin REST API Specification
+
+Status: **Draft**. Phase 1 of the [implementation phases](#12-implementation-phases) is implemented in `senangin_server` (`lib/src/database/`); the parts of later phases are answered with a `400` until they are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
+
+Senangin serves the [Firebase Realtime Database REST API](https://firebase.google.com/docs/reference/rest/database) on top of RethinkDB. A client written against that API should work against Senangin once its base URL is changed. Where Senangin cannot behave like Firebase, this document says so under **Differences from Firebase**.
+
+## 1. Overview
+
+- The database is one JSON tree. Every path in the tree is a URL: the path followed by `.json`.
+- Base URL: `http://<host>:<port>`, e.g. `http://localhost:3000/users/alice.json`.
+- Requests and responses are JSON (`Content-Type: application/json; charset=utf-8`).
+- Errors are `{"error": "<message>"}` (see [Errors](#9-errors)).
+
+### 1.1 Routing
+
+The server handles every request whose path ends in `.json` as a database request, before the static files in `web/` are served. A static file whose name ends in `.json` cannot be served.
+
+The existing `/api/<table>` services and `/ws` remain available.
+
+## 2. Data model
+
+### 2.1 Paths
+
+A path is made of `/`-separated keys, e.g. `/users/alice/name`. Senangin maps it onto RethinkDB as follows:
+
+| Path depth | Example | RethinkDB |
+|---|---|---|
+| 0 (root) | `/.json` | The database: every table |
+| 1 | `/users.json` | Table `users` |
+| 2 | `/users/alice.json` | Document `alice` of table `users` |
+| 3+ | `/users/alice/address/city.json` | A field nested in the document's `value` |
+
+Key rules:
+
+- A key is 1 to 768 bytes of UTF-8. It must not contain `.`, `$`, `#`, `[`, `]`, `/` or the ASCII control characters 0–31 and 127, as in Firebase.
+- **Table keys** (depth 1) must match `[A-Za-z0-9_]{1,64}` and must not start with `_`, as they become RethinkDB table names. Keys starting with `_` are reserved for Senangin's own tables (e.g. `_rules`).
+- **Document keys** (depth 2) must be at most 127 bytes, the RethinkDB primary key limit.
+- A key that breaks these rules is a `400`.
+- URL-encoded keys are decoded before they are checked.
+
+### 2.2 Document storage
+
+Each child of a table is stored as one RethinkDB document:
+
+```json
+{"id": "alice", "value": {"name": "Alice", "address": {"city": "Ipoh"}}}
+```
+
+- `id` is the document key and `value` is the JSON value at `/<table>/<id>`, which can be any JSON value, including a string or a number.
+- Storing the value under `value` keeps user data apart from `id`, so a child named `id` does not collide with the primary key.
+- Responses never include the `id` and `value` wrapping.
+- Documents without a `value` field, such as those of the `greetings` service, are not part of the tree.
+
+### 2.3 Values
+
+Senangin normalises written values the way Firebase does:
+
+- `null` deletes. Writing `null` at a path deletes it, and `null` children of a written object are dropped.
+- Empty objects are removed. An object that ends up with no children is deleted, recursively up to the document. A table that ends up empty is kept but reads as `null`.
+- Arrays are stored as objects whose keys are the indices (`["a","b"]` is stored as `{"0":"a","1":"b"}`). When read, an object whose keys are all non-negative integers, and in which more than half of the indices from 0 to the largest key are present, is returned as an array, with `null` for the missing indices.
+- Numbers are stored as JSON numbers (doubles). Integers up to 2^53 round-trip exactly.
+
+### 2.4 Tables
+
+- A table is created on the first write under it when `database.auto_create_tables` is `true` in `config/`. It is `true` in `development.yaml`, and `false` otherwise.
+- When the table does not exist and creation is off, a write is a `404` and a read returns `null`.
+
+## 3. Methods
+
+### 3.1 `GET`: read
+
+Returns the value at the path, or `null` if there is none.
+
+```bash
+curl 'http://localhost:3000/users/alice.json'
+# {"name":"Alice","address":{"city":"Ipoh"}}
+```
+
+At the root, the result is an object with one key per table.
+
+### 3.2 `PUT`: write
+
+Replaces the value at the path with the body, and returns the body as it was stored (after [2.3](#23-values)).
+
+```bash
+curl -X PUT -d '{"name":"Alice"}' 'http://localhost:3000/users/alice.json'
+```
+
+| Depth | RethinkDB operation |
+|---|---|
+| 0 | Not supported: `405` |
+| 1 | Delete every document in the table, then insert one per child of the body |
+| 2 | `replace` the document (or `delete` it if the body is `null`) |
+| 3+ | `update` the document, setting the nested field. Missing parent objects are created. |
+
+### 3.3 `POST`: push
+
+Adds the body as a new child of the path, under a generated push ID, and returns the ID:
+
+```bash
+curl -X POST -d '{"text":"Hi"}' 'http://localhost:3000/messages.json'
+# {"name":"-O1x8Zk3c9QhVbJ2mTqL"}
+```
+
+Push IDs are 20 characters long, built like Firebase's:
+
+1. **First 8 characters:** the current time in milliseconds, encoded in the alphabet `-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz`, most significant character first. IDs therefore sort by creation time.
+2. **Last 12 characters:** random characters from the same alphabet. When two IDs are generated in the same millisecond, the random part of the earlier ID is incremented instead, so the IDs stay ordered.
+
+How `POST` maps onto RethinkDB depends on the path depth:
+
+- **Root:** not supported (`405`), as the new child would be a table.
+- **Table:** a POST inserts a document.
+- **Deeper paths:** a POST sets a nested field.
+
+### 3.4 `PATCH`: update children
+
+Each key of the body names a child of the path, and the whole value at that child is replaced by its value, as with a `PUT` at that child. A key can be a multi-segment path (`"alice/name"`), which updates only that nested child. Children that the body does not name are kept. The response is the body.
+
+```bash
+curl -X PATCH -d '{"alice/name":"Alicia","bob":{"name":"Bob"}}' \
+  'http://localhost:3000/users.json'
+```
+
+The updates are grouped into one RethinkDB query per document. At the root, each key's first segment is a table.
+
+### 3.5 `DELETE`: remove
+
+Deletes the value at the path, and returns `null`.
+
+| Depth | RethinkDB operation |
+|---|---|
+| 0 | Not supported: `405` |
+| 1 | Delete every document in the table. The table itself is kept. |
+| 2 | Delete the document |
+| 3+ | Remove the nested field (`without`), then remove any objects left empty |
+
+### 3.6 Method override
+
+Clients that can only send `POST` can send `X-HTTP-Method-Override: PUT`, `PATCH` or `DELETE`, or the `x-http-method-override` query parameter.
+
+## 4. Query parameters
+
+### 4.1 Common
+
+| Parameter | Methods | Effect |
+|---|---|---|
+| `auth` / `access_token` | All | Token for [authentication](#8-authentication-and-rules) |
+| `print=pretty` | All | Indent the response |
+| `print=silent` | Writes | Respond `204 No Content`, without a body |
+| `shallow=true` | `GET` | Replace each child that is an object with `true`. Cannot be combined with [query](#42-filtering) parameters. |
+| `format=export` | `GET` | Accepted. As Senangin has no priorities, the result is the same as without it. |
+| `download=<name>` | `GET` | Send `Content-Disposition: attachment; filename=<name>` |
+| `callback=<fn>` | `GET` | JSONP: respond `<fn>(<json>);` with `Content-Type: application/javascript` |
+| `timeout=<n>ms\|s\|min` | `GET` | Accepted and ignored in v1 |
+| `writeSizeLimit=…` | Writes | Accepted and ignored in v1 |
+
+Values are JSON-encoded where Firebase requires it: `orderBy`, `startAt`, `startAfter`, `endAt`, `endBefore` and `equalTo` take JSON, so string values are quoted (`orderBy="name"`).
+
+### 4.2 Filtering
+
+Filtering applies to `GET` on a table (depth 1). Filtering at depth 0 or 3+ is a `400` in v1.
+
+| Parameter | Effect |
+|---|---|
+| `orderBy` | `"$key"`, `"$value"` or `"<child path>"`, e.g. `"address/city"`. Required by every other parameter in this table. |
+| `startAt`, `startAfter` | Lower bound, inclusive or exclusive |
+| `endAt`, `endBefore` | Upper bound, inclusive or exclusive |
+| `equalTo` | Equivalent to the same `startAt` and `endAt` |
+| `limitToFirst`, `limitToLast` | Keep the first or last *n* children. The two cannot be combined. |
+
+- Results are returned as a JSON object. As in Firebase, the order of its keys is not significant: clients sort the results themselves.
+- Values are compared in Firebase's order:
+  1. children without the field (`null`)
+  2. `false`
+  3. `true`
+  4. numbers, ascending
+  5. strings, by UTF-8 bytes
+  6. objects
+- Ties are broken by key.
+- RethinkDB's own order differs (`array < bool < null < number < object < string`), so the server sorts by a computed type rank, then by the value, then by `id`.
+- `orderBy="$key"` uses the primary key index.
+- `orderBy="<child>"` uses a secondary index named `value_<child>` (with `/` replaced by `_`) when the table has one, and scans the table otherwise. Unlike Firebase, Senangin does not require an `.indexOn` rule.
+
+## 5. Conditional requests
+
+- **Requesting an ETag:** a request with the `X-Firebase-ETag: true` header gets an `ETag` response header holding the value's ETag. The ETag is the base64-encoded SHA-1 of the value's canonical JSON, with sorted keys and no whitespace. A missing value's ETag is `null_etag`.
+- **Conditional writes:** a `PUT` or `DELETE` with an `if-match: <etag>` header succeeds only if the value's ETag still matches. Otherwise the response is `412 Precondition Failed`, with the current value as the body and its ETag in the `ETag` header.
+
+At depth 2 and deeper, the server checks and writes atomically. It reads the document and computes the ETag. If the ETag matches, it writes with `replace(row => r.branch(row.eq(<read document>), <new document>, r.error('precondition')))`, so a change made in between fails the write. At depth 1, `if-match` is a `400` in v1.
+
+## 6. Server values
+
+An object of the form `{".sv": …}` anywhere in a written value is replaced on the server:
+
+| Value | Replaced by |
+|---|---|
+| `{".sv": "timestamp"}` | The server's time in milliseconds since the epoch (`r.now().toEpochTime().mul(1000).floor()`) |
+| `{".sv": {"increment": n}}` | The current number at that path plus *n*. If there is no current number, *n*. |
+
+The increment is computed inside the RethinkDB update, so concurrent increments of one document do not lose updates.
+
+## 7. Streaming
+
+A `GET` with `Accept: text/event-stream` opens a [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html) stream of the changes at the path:
+
+```
+event: put
+data: {"path":"/","data":{"alice":{"name":"Alice"}}}
+
+event: put
+data: {"path":"/bob","data":{"name":"Bob"}}
+
+event: keep-alive
+data: null
+```
+
+| Event | Data | Sent |
+|---|---|---|
+| `put` | `{"path": <path relative to the URL>, "data": <value>}` | First with the whole value at `/`, then for each change; the value `null` means deleted |
+| `patch` | `{"path": …, "data": {<child>: <value>, …}}` | Not sent by v1: every change is a `put` |
+| `keep-alive` | `null` | Every 30 seconds without other events |
+| `cancel` | `"<reason>"` | When the rules stop allowing the read; the stream then closes |
+| `auth_revoked` | `"<reason>"` | When the token expires; the stream then closes, and the client reconnects with a new token |
+
+The stream follows a RethinkDB changefeed, so it reports every change, including changes made directly in the database:
+
+| Depth | Changefeed | Events |
+|---|---|---|
+| 0 | `changes()` of every table, merged with `union` | `put` at `/<table>/<id>` |
+| 1 | `table.changes({includeInitial: false})` | `put` at `/<id>` with `new_val.value` (`null` when deleted) |
+| 2 | `table.get(id).changes()` | `put` at `/` |
+| 3+ | `table.get(id).changes()`, keeping only changes to the nested field | `put` at `/` |
+
+- The initial `put` is read before the changefeed starts, and changes made in between are delivered after it.
+- A root stream does not see tables created after it was opened.
+- Query parameters on streams are a `400` in v1.
+
+## 8. Authentication and rules
+
+### 8.1 Tokens
+
+The `auth` (or `access_token`) parameter carries a JWT signed with `jwt_secret` from `config/`, as issued by `angel3_auth`. Its claims become `auth` in the rules (`auth.uid` is its `sub`). A missing token makes `auth` `null`. An invalid or expired token is a `401`.
+
+### 8.2 Rules
+
+Rules are read from and written to `/.settings/rules.json`, which only an admin token can access. They are stored in the `_rules` table. Senangin supports a subset of Firebase's rules language:
+
+```json
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "users": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    }
+  }
+}
+```
+
+- `.read` and `.write` take `true`, `false`, or an expression combining `auth != null`, `auth == null`, `auth.uid == $<variable>` and `auth.<claim> == '<string>'` with `&&`, `||` and `!`.
+- `$<name>` keys match any key and bind it to the variable.
+- As in Firebase, a rule that allows access at a path allows it for everything below.
+- The default rules, when none are set, allow reads and writes by authenticated users only.
+- `.validate`, `.indexOn`, `data`, `newData` and `root` are rejected with `400` in v1.
+- A request that the rules do not allow is a `401` with `{"error": "Permission denied"}`.
+
+## 9. Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Invalid JSON, key or query parameter; an unsupported combination of parameters |
+| `401 Unauthorized` | Invalid token, or not allowed by the rules |
+| `404 Not Found` | A write to a table that does not exist, with automatic table creation off |
+| `405 Method Not Allowed` | `PUT`, `POST` or `DELETE` at the root |
+| `412 Precondition Failed` | `if-match` did not match (see [5](#5-conditional-requests)) |
+| `413 Payload Too Large` | Body larger than `database.max_body_bytes` (default 16 MiB) |
+| `500 Internal Server Error` | Unexpected error |
+| `503 Service Unavailable` | The server is not connected to RethinkDB |
+
+The body is always `{"error": "<message>"}`, except for `412`.
+
+## 10. Configuration
+
+The `database` section of `config/*.yaml`:
+
+```yaml
+database:
+  enabled: false             # Serve the API.
+  auto_create_tables: false  # Create a table on the first write under it.
+  max_body_bytes: 16777216   # Largest accepted request body.
+```
+
+`enabled` is `true` only in `development.yaml` until authentication (phase 4) is implemented, as until then anyone who can reach the server can read and write the whole database. `auto_create_tables` is `true` in `development.yaml` too.
+
+## 11. Differences from Firebase
+
+- **Table keys:** the first key of a path is limited to `[A-Za-z0-9_]`, up to 64 characters, and keys starting with `_` are reserved. Document keys are limited to 127 bytes.
+- **Multi-location writes:** a `PATCH`, or a `PUT` or `DELETE` of a whole table, that touches several documents is not atomic. Each document is written atomically, but a failure can leave some documents written and others not.
+- **Streaming events:** every change is sent as a `put`, and filtered streams are not supported.
+- **Rules:** only the subset in [8.2](#82-rules) is supported, and indexes are not required for queries.
+- **Not supported:** priorities (`.priority`, `orderBy="$priority"`), `timeout` and `writeSizeLimit`.
+
+## 12. Implementation phases
+
+| Phase | Scope |
+|---|---|
+| 1 (done) | Routing, paths, `GET`/`PUT`/`POST`/`PATCH`/`DELETE`, push IDs, value normalisation, `print`, `shallow`, method override, errors |
+| 2 | Filtering, ETags and conditional writes, server values |
+| 3 | Streaming |
+| 4 | Tokens and rules |
+| 5 | `senangin_client`: a Dart client for this API, built on `angel3_client` |
+
+Later, and outside this document: a subset of the Firebase Auth REST API (`identitytoolkit.googleapis.com/v1/accounts:*`), and a file storage API modelled on Cloud Storage for Firebase. The Firestore API is not planned.
