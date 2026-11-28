@@ -8,21 +8,10 @@ import 'package:logging/logging.dart';
 import 'errors.dart';
 import 'paths.dart';
 import 'push_ids.dart';
+import 'query.dart';
 import 'store.dart';
 import 'values.dart';
-
-/// Parameters of later phases of the API, answered with a `400` until they
-/// are implemented.
-const _unsupportedParameters = {
-  'orderBy',
-  'limitToFirst',
-  'limitToLast',
-  'startAt',
-  'startAfter',
-  'endAt',
-  'endBefore',
-  'equalTo',
-};
+import 'values.dart' as values show shallow;
 
 final _callbackName = RegExp(
   r'^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$',
@@ -63,8 +52,11 @@ class DatabaseApi {
       pretty = _print(query) == 'pretty';
       var keys = parseRequestPath(path)!;
       var method = _method(req, query);
-      var response = await _handle(req, method, keys, query);
+      var response = await _handle(req, res, method, keys, query);
       await _send(res, response, method: method, query: query, pretty: pretty);
+    } on PreconditionFailed catch (e) {
+      res.headers['etag'] = etagOf(e.current);
+      await _sendError(res, 412, '', pretty: pretty, body: present(e.current));
     } on DatabaseException catch (e) {
       await _sendError(res, e.statusCode, e.message, pretty: pretty);
     } catch (e, st) {
@@ -76,18 +68,19 @@ class DatabaseApi {
 
   Future<Object?> _handle(
     RequestContext req,
+    ResponseContext res,
     String method,
     List<String> keys,
     Map<String, String> query,
   ) async {
-    for (var name in _unsupportedParameters) {
-      if (query.containsKey(name)) {
-        throw DatabaseException.badRequest('"$name" is not supported yet.');
-      }
-    }
-    if (req.headers?.value('if-match') != null) {
+    var wantsETag = req.headers?.value('x-firebase-etag') == 'true';
+    var ifMatch = _ifMatch(req, method, keys);
+    // One time for every server timestamp of the request.
+    var now = DateTime.now().millisecondsSinceEpoch;
+
+    if (method != 'GET' && DatabaseQuery.parse(query) != null) {
       throw const DatabaseException.badRequest(
-        'Conditional requests (if-match) are not supported yet.',
+        'Query parameters are only supported on a GET.',
       );
     }
 
@@ -101,22 +94,40 @@ class DatabaseApi {
           );
         }
         var shallow = _flag(query, 'shallow');
-        return present(await _store.read(keys, shallow: shallow));
+        var filter = DatabaseQuery.parse(query);
+        if (shallow && filter != null) {
+          throw const DatabaseException.badRequest(
+            'shallow cannot be used with query parameters.',
+          );
+        }
+        // The ETag is of the whole value, so the value is read whole for it.
+        var value = await _store.read(keys, shallow: shallow && !wantsETag);
+        if (wantsETag) {
+          res.headers['etag'] = etagOf(value);
+          if (shallow) value = values.shallow(value);
+        }
+        if (filter != null) value = filter.apply(value);
+        return present(value);
 
       case 'PUT':
         _notAtRoot(keys, method);
         var value = _tableValue(
           keys,
-          normalize(await _body(req), depth: keys.length),
+          normalize(await _body(req), depth: keys.length, now: now),
         );
-        await _store.write([PathWrite(keys, value)]);
-        return present(value);
+        var written = await _store.write([
+          PathWrite(keys, value, ifMatch: ifMatch),
+        ]);
+        if (wantsETag || ifMatch != null) {
+          res.headers['etag'] = etagOf(written.single);
+        }
+        return present(written.single);
 
       case 'POST':
         _notAtRoot(keys, method);
         var id = _pushIds.next();
         var child = [...keys, id];
-        var value = normalize(await _body(req), depth: child.length);
+        var value = normalize(await _body(req), depth: child.length, now: now);
         await _store.write([PathWrite(child, value)]);
         return {'name': id};
 
@@ -139,17 +150,26 @@ class DatabaseApi {
           writes.add(
             PathWrite(
               childKeys,
-              _tableValue(childKeys, normalize(child, depth: childKeys.length)),
+              _tableValue(
+                childKeys,
+                normalize(child, depth: childKeys.length, now: now),
+              ),
             ),
           );
         });
         _checkNoOverlap(writes);
-        await _store.write(writes);
-        return body;
+        var written = await _store.write(writes);
+        // The body, with its server values replaced by what they wrote.
+        var keysOfBody = body.keys.toList();
+        return {
+          for (var i = 0; i < writes.length; i++)
+            keysOfBody[i]: present(written[i]),
+        };
 
       case 'DELETE':
         _notAtRoot(keys, method);
-        await _store.write([PathWrite(keys, null)]);
+        await _store.write([PathWrite(keys, null, ifMatch: ifMatch)]);
+        if (wantsETag || ifMatch != null) res.headers['etag'] = etagOf(null);
         return null;
 
       default:
@@ -176,6 +196,34 @@ class DatabaseApi {
       throw DatabaseException.badRequest('Invalid method override: $override.');
     }
     return override;
+  }
+
+  /// The `if-match` header, which only a `PUT` or a `DELETE` of a path of at
+  /// least two keys can have.
+  static String? _ifMatch(
+    RequestContext req,
+    String method,
+    List<String> keys,
+  ) {
+    var ifMatch = req.headers?.value('if-match')?.trim();
+    if (ifMatch == null) return null;
+    if (method != 'PUT' && method != 'DELETE') {
+      throw const DatabaseException.badRequest(
+        'if-match is only supported on a PUT or a DELETE.',
+      );
+    }
+    if (keys.length < 2) {
+      throw const DatabaseException.badRequest(
+        'if-match is not supported on the root or a top-level key.',
+      );
+    }
+    // ETags are sent unquoted, but a quoted one is accepted too.
+    if (ifMatch.length >= 2 &&
+        ifMatch.startsWith('"') &&
+        ifMatch.endsWith('"')) {
+      ifMatch = ifMatch.substring(1, ifMatch.length - 1);
+    }
+    return ifMatch;
   }
 
   static String? _print(Map<String, String> query) {
@@ -280,16 +328,20 @@ class DatabaseApi {
     await res.close();
   }
 
+  /// Sends `{"error": message}`, or [body] if it is given.
   Future<void> _sendError(
     ResponseContext res,
     int statusCode,
     String message, {
     required bool pretty,
+    Object? body,
   }) async {
     if (!res.isOpen) return;
     res.statusCode = statusCode;
     res.contentType = MediaType('application', 'json', {'charset': 'utf-8'});
-    res.write(_encode({'error': message}, pretty: pretty));
+    res.write(
+      _encode(statusCode == 412 ? body : {'error': message}, pretty: pretty),
+    );
     await res.close();
   }
 

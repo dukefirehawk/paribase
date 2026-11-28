@@ -8,13 +8,47 @@ import 'values.dart' as values show shallow;
 
 /// A write of [value] at the path of [keys], which has at least one key.
 ///
-/// The value is normalised (see [normalize]), and the value of a path of one
-/// key, a table, is an object or `null`.
+/// The value is normalised (see [normalize]), so it can contain [Increment]s,
+/// and the value of a path of one key, a table, is an object or `null`.
+///
+/// With [ifMatch], the write is made only if the ETag of the value it
+/// replaces is [ifMatch], or fails with [PreconditionFailed].
 class PathWrite {
   final List<String> keys;
   final Object? value;
+  final String? ifMatch;
 
-  const PathWrite(this.keys, this.value);
+  const PathWrite(this.keys, this.value, {this.ifMatch});
+}
+
+/// Thrown by a write whose [PathWrite.ifMatch] is not the ETag of [current],
+/// the value at its path.
+class PreconditionFailed implements Exception {
+  final Object? current;
+
+  const PreconditionFailed(this.current);
+}
+
+/// Applies [writes], whose paths are relative to [value], to [value]: checks
+/// their [PathWrite.ifMatch], and resolves their [Increment]s against the
+/// value they replace.
+///
+/// Returns the new value, and the value each write wrote at its path.
+({Object? value, List<Object?> written}) applyWrites(
+  Object? value,
+  List<PathWrite> writes,
+) {
+  var written = <Object?>[];
+  for (var write in writes) {
+    var current = getAt(value, write.keys);
+    if (write.ifMatch != null && etagOf(current) != write.ifMatch) {
+      throw PreconditionFailed(current);
+    }
+    var resolved = resolveIncrements(write.value, current);
+    written.add(resolved);
+    value = setAt(value, write.keys, resolved);
+  }
+  return (value: value, written: written);
 }
 
 /// The JSON tree of the database.
@@ -23,11 +57,14 @@ abstract class DatabaseStore {
   /// that is an object is `true`.
   Future<Object?> read(List<String> keys, {bool shallow = false});
 
-  /// Applies [writes], none of whose paths is the ancestor of another.
+  /// Applies [writes], none of whose paths is the ancestor of another, and
+  /// returns the value each wrote at its path, with its [Increment]s
+  /// resolved.
   ///
-  /// Each document is written atomically, but the writes of several
-  /// documents are not.
-  Future<void> write(List<PathWrite> writes);
+  /// Each document is written atomically, its [PathWrite.ifMatch] checked and
+  /// its increments resolved in the same operation, but the writes of several
+  /// documents are not. [PathWrite.ifMatch] is not supported on a table.
+  Future<List<Object?>> write(List<PathWrite> writes);
 }
 
 /// Stores the tree in RethinkDB: each child of the root is a table, and each
@@ -80,41 +117,67 @@ class RethinkStore implements DatabaseStore {
   }
 
   @override
-  Future<void> write(List<PathWrite> writes) async {
-    var tables = <String, Object?>{};
-    var documents = <String, Map<String, List<PathWrite>>>{};
-    for (var write in writes) {
-      var table = write.keys.first;
-      if (write.keys.length == 1) {
-        tables[table] = write.value;
+  Future<List<Object?>> write(List<PathWrite> writes) async {
+    var written = List<Object?>.filled(writes.length, null);
+    var tables = <String, int>{};
+    var documents = <String, Map<String, List<int>>>{};
+    for (var i = 0; i < writes.length; i++) {
+      var keys = writes[i].keys;
+      if (keys.length == 1) {
+        if (writes[i].ifMatch != null) {
+          throw ArgumentError('ifMatch is not supported on a table.');
+        }
+        tables[keys.first] = i;
       } else {
         documents
-            .putIfAbsent(table, () => {})
-            .putIfAbsent(write.keys[1], () => [])
-            .add(PathWrite(write.keys.sublist(2), write.value));
+            .putIfAbsent(keys.first, () => {})
+            .putIfAbsent(keys[1], () => [])
+            .add(i);
       }
     }
 
     await Future.wait([
-      for (var MapEntry(key: table, :value) in tables.entries)
-        _withTable(
-          table,
-          () => _replaceTable(table, value as Map?),
-          create: value != null,
-        ),
+      for (var MapEntry(key: table, value: i) in tables.entries)
+        _withTable(table, () async {
+          var value = writes[i].value;
+          if (containsIncrement(value)) {
+            value = resolveIncrements(value, await _readTable(table));
+          }
+          written[i] = value;
+          await _replaceTable(table, value as Map?);
+        }, create: writes[i].value != null),
       for (var MapEntry(key: table, value: byId) in documents.entries)
-        for (var MapEntry(key: id, value: changes) in byId.entries)
+        for (var MapEntry(key: id, value: indices) in byId.entries)
           _withTable(
             table,
             () => _updateDocument(table, id, (old) {
-              for (var change in changes) {
-                old = setAt(old, change.keys, change.value);
+              var result = applyWrites(old, [
+                for (var i in indices)
+                  PathWrite(
+                    writes[i].keys.sublist(2),
+                    writes[i].value,
+                    ifMatch: writes[i].ifMatch,
+                  ),
+              ]);
+              for (var j = 0; j < indices.length; j++) {
+                written[indices[j]] = result.written[j];
               }
-              return old;
+              return result.value;
             }),
-            create: changes.any((c) => c.value != null),
+            create: indices.any((i) => writes[i].value != null),
+            // Without the table, a delete's precondition is checked against
+            // null.
+            ifMissing: () => applyWrites(null, [
+              for (var i in indices)
+                PathWrite(
+                  writes[i].keys.sublist(2),
+                  null,
+                  ifMatch: writes[i].ifMatch,
+                ),
+            ]),
           ),
     ]);
+    return written;
   }
 
   Future<List<String>> _tables() async {
@@ -240,17 +303,22 @@ class RethinkStore implements DatabaseStore {
 
   /// Runs [action], creating [table] and running it again if the table does
   /// not exist and [create] and [autoCreateTables] are set. Without [create],
-  /// as for a delete, a missing table is no error.
+  /// as for a delete, a missing table is no error: [ifMissing] is run instead
+  /// of [action].
   Future<void> _withTable(
     String table,
     Future<void> Function() action, {
     required bool create,
+    void Function()? ifMissing,
   }) async {
     try {
       return await action();
     } on ReqlOpFailedError catch (e) {
       if (!_isMissingTable(e)) rethrow;
-      if (!create) return;
+      if (!create) {
+        ifMissing?.call();
+        return;
+      }
       if (!autoCreateTables) {
         throw DatabaseException(404, 'The table "$table" does not exist.');
       }

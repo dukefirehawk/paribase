@@ -1,6 +1,6 @@
 # Senangin REST API Specification
 
-Status: **Draft**. Phase 1 of the [implementation phases](#12-implementation-phases) is implemented in `senangin_server` (`lib/src/database/`); the parts of later phases are answered with a `400` until they are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
+Status: **Draft**. Phases 1 and 2 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`); the parts of later phases are answered with a `400` until they are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
 
 Senangin serves the [Firebase Realtime Database REST API](https://firebase.google.com/docs/reference/rest/database) on top of RethinkDB. A client written against that API should work against Senangin once its base URL is changed. Where Senangin cannot behave like Firebase, this document says so under **Differences from Firebase**.
 
@@ -122,7 +122,9 @@ curl -X PATCH -d '{"alice/name":"Alicia","bob":{"name":"Bob"}}' \
   'http://localhost:3000/users.json'
 ```
 
-The updates are grouped into one RethinkDB query per document. At the root, each key's first segment is a table.
+The updates are grouped into one RethinkDB query per document. At the root, each key's first segment is a table. A key must not be the ancestor of another key of the body (`400`).
+
+The response is the body, with its [server values](#6-server-values) replaced by the values they wrote.
 
 ### 3.5 `DELETE`: remove
 
@@ -159,7 +161,7 @@ Values are JSON-encoded where Firebase requires it: `orderBy`, `startAt`, `start
 
 ### 4.2 Filtering
 
-Filtering applies to `GET` on a table (depth 1). Filtering at depth 0 or 3+ is a `400` in v1.
+Filtering applies to the children of the value at the path of a `GET`, at any depth: the tables at the root, the documents of a table, or the children of a field. On a value that is not an object, the result is `null`. Query parameters on other methods are a `400`.
 
 | Parameter | Effect |
 |---|---|
@@ -175,19 +177,40 @@ Filtering applies to `GET` on a table (depth 1). Filtering at depth 0 or 3+ is a
   2. `false`
   3. `true`
   4. numbers, ascending
-  5. strings, by UTF-8 bytes
-  6. objects
+  5. strings, by their UTF-16 code units
+  6. objects, which are all equal
 - Ties are broken by key.
-- RethinkDB's own order differs (`array < bool < null < number < object < string`), so the server sorts by a computed type rank, then by the value, then by `id`.
-- `orderBy="$key"` uses the primary key index.
-- `orderBy="<child>"` uses a secondary index named `value_<child>` (with `/` replaced by `_`) when the table has one, and scans the table otherwise. Unlike Firebase, Senangin does not require an `.indexOn` rule.
+- Keys, for `orderBy="$key"` and ties, are ordered as in Firebase: keys that are 32-bit integers first, by their value, then the other keys, as strings.
+- With `orderBy="$key"`, the bounds must be strings. With the other orders, they must be a string, a number, a boolean or `null`.
+- Other invalid combinations are a `400`:
+  - another parameter without `orderBy`;
+  - `startAt` with `startAfter`, or `endAt` with `endBefore`;
+  - `equalTo` with any bound;
+  - `limitToFirst` with `limitToLast`;
+  - `orderBy="$priority"`.
+- **Evaluation:** the server reads the whole value at the path, then orders, filters and limits its children itself. This gets Firebase's mixed-type order right, which RethinkDB's own order (`array < bool < null < number < object < string`) does not. As a result, a query on a large table reads the whole table. Pushing filters down to RethinkDB, with secondary indexes, is left for later. Unlike Firebase, Senangin does not require an `.indexOn` rule.
 
 ## 5. Conditional requests
 
-- **Requesting an ETag:** a request with the `X-Firebase-ETag: true` header gets an `ETag` response header holding the value's ETag. The ETag is the base64-encoded SHA-1 of the value's canonical JSON, with sorted keys and no whitespace. A missing value's ETag is `null_etag`.
-- **Conditional writes:** a `PUT` or `DELETE` with an `if-match: <etag>` header succeeds only if the value's ETag still matches. Otherwise the response is `412 Precondition Failed`, with the current value as the body and its ETag in the `ETag` header.
+- **Requesting an ETag:** a `GET`, `PUT` or `DELETE` with the `X-Firebase-ETag: true` header gets an `ETag` response header.
+  - On a `GET`, it holds the ETag of the whole value at the path, even with `shallow` or query parameters.
+  - On a `PUT` or a `DELETE`, it holds the ETag of the value written.
+- **ETag format:** the base64-encoded SHA-1 of the value's canonical JSON:
+  - keys in the order of [4.2](#42-filtering);
+  - no whitespace;
+  - numbers without a fraction written as integers, so `1.0` and `1` have the same ETag.
 
-At depth 2 and deeper, the server checks and writes atomically. It reads the document and computes the ETag. If the ETag matches, it writes with `replace(row => r.branch(row.eq(<read document>), <new document>, r.error('precondition')))`, so a change made in between fails the write. At depth 1, `if-match` is a `400` in v1.
+  A missing value's ETag is `null_etag`, so `if-match: null_etag` writes only if there is no value yet.
+- **Conditional writes:** a `PUT` or `DELETE` with an `if-match: <etag>` header succeeds only if the value's ETag still matches, and its response has the new ETag. Otherwise the response is `412 Precondition Failed`, with the current value as the body and its ETag in the `ETag` header.
+  - A quoted ETag (`"<etag>"`) is accepted too.
+  - `if-match` on other methods, at the root or on a table is a `400`.
+
+The server checks and writes atomically, in the per-document update that every write of a document goes through:
+
+1. Read the document.
+2. Compute the new document in the server. This is where the ETag is checked and increments are added.
+3. Write it with `replace(row => r.branch(row.eq(<read document>), <new document>, r.error(...)))`.
+4. If another write changed the document in between, the `replace` fails, and the server starts again from step 1.
 
 ## 6. Server values
 
@@ -195,10 +218,12 @@ An object of the form `{".sv": …}` anywhere in a written value is replaced on 
 
 | Value | Replaced by |
 |---|---|
-| `{".sv": "timestamp"}` | The server's time in milliseconds since the epoch (`r.now().toEpochTime().mul(1000).floor()`) |
+| `{".sv": "timestamp"}` | The server's time in milliseconds since the epoch. Every timestamp of a request has the same time. |
 | `{".sv": {"increment": n}}` | The current number at that path plus *n*. If there is no current number, *n*. |
 
-The increment is computed inside the RethinkDB update, so concurrent increments of one document do not lose updates.
+- **Validation:** any other object with a `.sv` key is a `400`, including one with other keys beside `.sv`.
+- **Atomicity:** an increment in a document, or below one, is added in the per-document update of [5](#5-conditional-requests), so concurrent increments of one document are all counted. In a write of a whole table (a `PUT` of a table, or a `PATCH` of the root naming one), increments are added to the table as it is read before the write, which is not atomic.
+- **Responses:** a `PUT` or `PATCH` returns the values written, with the server values replaced.
 
 ## 7. Streaming
 
@@ -301,7 +326,8 @@ database:
 - **Table keys:** the first key of a path is limited to `[A-Za-z0-9_]`, up to 64 characters, and keys starting with `_` are reserved. Document keys are limited to 127 bytes.
 - **Multi-location writes:** a `PATCH`, or a `PUT` or `DELETE` of a whole table, that touches several documents is not atomic. Each document is written atomically, but a failure can leave some documents written and others not.
 - **Streaming events:** every change is sent as a `put`, and filtered streams are not supported.
-- **Rules:** only the subset in [8.2](#82-rules) is supported, and indexes are not required for queries.
+- **Queries:** they are evaluated by reading the whole value at the path (see [4.2](#42-filtering)), and indexes are not required for them.
+- **Rules:** only the subset in [8.2](#82-rules) is supported.
 - **Not supported:** priorities (`.priority`, `orderBy="$priority"`), `timeout` and `writeSizeLimit`.
 
 ## 12. Implementation phases
@@ -309,7 +335,7 @@ database:
 | Phase | Scope |
 |---|---|
 | 1 (done) | Routing, paths, `GET`/`PUT`/`POST`/`PATCH`/`DELETE`, push IDs, value normalisation, `print`, `shallow`, method override, errors |
-| 2 | Filtering, ETags and conditional writes, server values |
+| 2 (done) | Filtering, ETags and conditional writes, server values |
 | 3 | Streaming |
 | 4 | Tokens and rules |
 | 5 | `senangin_client`: a Dart client for this API, built on `angel3_client` |

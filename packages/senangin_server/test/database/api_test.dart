@@ -21,10 +21,10 @@ class MemoryStore implements DatabaseStore {
   }
 
   @override
-  Future<void> write(List<PathWrite> writes) async {
-    for (var write in writes) {
-      root = setAt(root, write.keys, write.value);
-    }
+  Future<List<Object?>> write(List<PathWrite> writes) async {
+    var result = applyWrites(root, writes);
+    root = result.value;
+    return result.written;
   }
 }
 
@@ -487,8 +487,11 @@ void apiTests(
     expect(await put('/users/a%2Eb.json', 1), isError(400));
     expect(await put('/users/alice.json', {'a.b': 1}), isError(400));
     expect(
-      await client.get(Uri.parse('/users.json?orderBy="\$key"')),
-      isError(400, '"orderBy" is not supported yet.'),
+      await client.get(Uri.parse('/users.json?limitToFirst=1')),
+      isError(
+        400,
+        'orderBy must be defined when other query parameters are defined.',
+      ),
     );
     expect(
       await client.get(
@@ -499,11 +502,11 @@ void apiTests(
     );
     expect(
       await client.put(
-        Uri.parse('/users/alice.json'),
+        Uri.parse('/users.json'),
         headers: {'if-match': 'x'},
-        body: '1',
+        body: '{}',
       ),
-      isError(400),
+      isError(400, 'if-match is not supported on the root or a top-level key.'),
     );
     expect(await client.head(Uri.parse('/users.json')), hasStatus(405));
   });
@@ -534,5 +537,249 @@ void apiTests(
       isError(503, 'The database is not available.'),
     );
     await unavailable.close();
+  });
+
+  group('queries', () {
+    setUp(() async {
+      await put('/scores.json', {
+        'alice': {'score': 30},
+        'bob': {'score': 10},
+        'carol': {'score': 20},
+        'dave': {'name': 'Dave'},
+      });
+    });
+
+    test('filter and limit the children of a table', () async {
+      expect(await get('/scores.json?orderBy="score"&startAt=15'), {
+        'alice': {'score': 30},
+        'carol': {'score': 20},
+      });
+      expect(await get('/scores.json?orderBy="score"&limitToLast=1'), {
+        'alice': {'score': 30},
+      });
+      expect(
+        await get(
+          '/scores.json?orderBy="\$key"&startAfter="bob"&endAt="carol"',
+        ),
+        {
+          'carol': {'score': 20},
+        },
+      );
+      expect(await get('/scores.json?orderBy="score"&equalTo=99'), isNull);
+    });
+
+    test('filter the children of the root and of documents', () async {
+      await put('/users/alice.json', {'a': 1, 'b': 2, 'c': 3});
+      expect(await get('/users/alice.json?orderBy="\$value"&startAt=2'), {
+        'b': 2,
+        'c': 3,
+      });
+      expect(await get('/.json?orderBy="\$key"&equalTo="users"'), {
+        'users': {
+          'alice': {'a': 1, 'b': 2, 'c': 3},
+        },
+      });
+    });
+
+    test('are rejected with shallow, and on writes', () async {
+      expect(
+        await client.get(
+          Uri.parse('/scores.json?orderBy="score"&shallow=true'),
+        ),
+        isError(400, 'shallow cannot be used with query parameters.'),
+      );
+      expect(
+        await client.put(
+          Uri.parse('/scores/x.json?orderBy="score"'),
+          body: '1',
+        ),
+        isError(400, 'Query parameters are only supported on a GET.'),
+      );
+    });
+  });
+
+  group('ETags', () {
+    Future<String> etag(String path) async {
+      var response = await client.get(
+        Uri.parse(path),
+        headers: {'X-Firebase-ETag': 'true'},
+      );
+      expect(response, hasStatus(200));
+      return response.headers['etag']!;
+    }
+
+    test('are sent when asked for', () async {
+      await put('/users/alice.json', {'name': 'Alice'});
+      expect(await etag('/users/alice.json'), etagOf({'name': 'Alice'}));
+      expect(await etag('/users/bob.json'), 'null_etag');
+      var response = await client.get(Uri.parse('/users/alice.json'));
+      expect(response.headers['etag'], isNull);
+      // With shallow, of the whole value.
+      expect(
+        await etag('/users.json?shallow=true'),
+        etagOf({
+          'alice': {'name': 'Alice'},
+        }),
+      );
+    });
+
+    test('a PUT with a matching if-match writes', () async {
+      await put('/users/alice.json', {'name': 'Alice'});
+      var response = await client.put(
+        Uri.parse('/users/alice/name.json'),
+        headers: {'if-match': await etag('/users/alice/name.json')},
+        body: '"Alicia"',
+      );
+      expect(response, hasStatus(200));
+      expect(response.headers['etag'], etagOf('Alicia'));
+      expect(await get('/users/alice/name.json'), 'Alicia');
+    });
+
+    test(
+      'a PUT with an old if-match is a 412 with the current value',
+      () async {
+        await put('/users/alice.json', {'name': 'Alice'});
+        var old = await etag('/users/alice.json');
+        await put('/users/alice/name.json', 'Alicia');
+        var response = await client.put(
+          Uri.parse('/users/alice.json'),
+          headers: {'if-match': old},
+          body: '{"name": "Al"}',
+        );
+        expect(response, hasStatus(412));
+        expect(jsonDecode(response.body), {'name': 'Alicia'});
+        expect(response.headers['etag'], etagOf({'name': 'Alicia'}));
+        expect(await get('/users/alice.json'), {'name': 'Alicia'});
+      },
+    );
+
+    test('null_etag creates only if there is no value', () async {
+      var response = await client.put(
+        Uri.parse('/users/alice.json'),
+        headers: {'if-match': 'null_etag'},
+        body: '1',
+      );
+      expect(response, hasStatus(200));
+      response = await client.put(
+        Uri.parse('/users/alice.json'),
+        headers: {'if-match': 'null_etag'},
+        body: '2',
+      );
+      expect(response, hasStatus(412));
+      expect(response.body, '1');
+      expect(await get('/users/alice.json'), 1);
+    });
+
+    test('a DELETE with if-match', () async {
+      await put('/users/alice.json', 1);
+      var response = await client.delete(
+        Uri.parse('/users/alice.json'),
+        headers: {'if-match': etagOf(2)},
+      );
+      expect(response, hasStatus(412));
+      response = await client.delete(
+        Uri.parse('/users/alice.json'),
+        headers: {'if-match': etagOf(1)},
+      );
+      expect(response, hasStatus(200));
+      expect(response.headers['etag'], 'null_etag');
+      expect(await get('/users/alice.json'), isNull);
+      // On a table that does not exist, the current value is null.
+      expect(
+        await client.delete(
+          Uri.parse('/missing/x.json'),
+          headers: {'if-match': etagOf(1)},
+        ),
+        hasStatus(412),
+      );
+      expect(
+        await client.delete(
+          Uri.parse('/missing/x.json'),
+          headers: {'if-match': 'null_etag'},
+        ),
+        hasStatus(200),
+      );
+    });
+
+    test('if-match is only for a PUT or a DELETE', () async {
+      expect(
+        await client.patch(
+          Uri.parse('/users/alice.json'),
+          headers: {'if-match': 'null_etag'},
+          body: '{"a": 1}',
+        ),
+        isError(400, 'if-match is only supported on a PUT or a DELETE.'),
+      );
+    });
+  });
+
+  group('server values', () {
+    test('a timestamp is the time of the write', () async {
+      var before = DateTime.now().millisecondsSinceEpoch;
+      var response = await put('/users/alice.json', {
+        'created': {'.sv': 'timestamp'},
+        'updated': {'.sv': 'timestamp'},
+      });
+      var after = DateTime.now().millisecondsSinceEpoch;
+      var body = jsonDecode(response.body) as Map;
+      expect(
+        body['created'],
+        allOf(greaterThanOrEqualTo(before), lessThanOrEqualTo(after)),
+      );
+      expect(body['updated'], body['created']);
+      expect(await get('/users/alice.json'), body);
+    });
+
+    test('an increment adds to the current number', () async {
+      var increment = {
+        '.sv': {'increment': 5},
+      };
+      var response = await put('/counters/a.json', increment);
+      expect(response.body, '5');
+      response = await put('/counters/a.json', increment);
+      expect(response.body, '10');
+
+      response = await patch('/counters.json', {
+        'a': increment,
+        'b/n': increment,
+      });
+      expect(jsonDecode(response.body), {'a': 15, 'b/n': 5});
+      expect(await get('/counters.json'), {
+        'a': 15,
+        'b': {'n': 5},
+      });
+
+      await put('/counters/a.json', 'text');
+      expect((await put('/counters/a.json', increment)).body, '5');
+    });
+
+    test('an increment in a write of a table', () async {
+      await put('/counters.json', {'a': 1});
+      var response = await patch('/.json', {
+        'counters': {
+          'a': {
+            '.sv': {'increment': 1},
+          },
+        },
+      });
+      expect(jsonDecode(response.body), {
+        'counters': {'a': 2},
+      });
+    });
+
+    test('concurrent increments are all counted', () async {
+      await Future.wait([
+        for (var i = 0; i < 20; i++)
+          put('/counters/a.json', {
+            '.sv': {'increment': 1},
+          }),
+      ]);
+      expect(await get('/counters/a.json'), 20);
+    });
+
+    test('invalid server values are a 400', () async {
+      expect(await put('/counters/a.json', {'.sv': 'now'}), isError(400));
+      expect(await put('/counters.json', {'.sv': 'timestamp'}), isError(400));
+    });
   });
 }

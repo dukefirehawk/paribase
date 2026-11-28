@@ -21,6 +21,7 @@ dependencies:
   file: ^7.0.1
   belatuk_rethinkdb: ^2.0.0
   http_parser: ^4.1.2
+  crypto: ^3.0.8
 dev_dependencies:
   angel3_test: ^10.0.0
   build_runner: ^2.15.0
