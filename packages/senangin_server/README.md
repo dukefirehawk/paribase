@@ -159,7 +159,63 @@ curl -N -H 'Accept: text/event-stream' http://localhost:3000/users.json
 curl -X DELETE http://localhost:3000/users/alice.json
 ```
 
-It has no authentication yet, so it is turned on only by `enabled` in the `database` section of `config/development.yaml`. Keep it off on a server others can reach. Rules are not implemented yet: see the [phases](../../docs/api-spec.md#12-implementation-phases) of the specification.
+Requests are checked against the [rules](../../docs/api-spec.md#82-rules), with the ID tokens of the Auth API below, sent as `?auth=<ID token>` or `Authorization: Bearer <ID token>`. In development, `default_rules: public` lets everyone read and write until rules are set. Elsewhere, only signed-in users can, until rules are set.
+
+Set the rules with an admin key (`auth.admin_keys`):
+
+```bash
+curl -X PUT -H "Authorization: Bearer $ADMIN_KEY" \
+  -d '{"rules": {"users": {"$uid": {".read": "auth.uid == $uid", ".write": "auth.uid == $uid"}}}}' \
+  http://localhost:3000/.settings/rules.json
+```
+
+The API is turned on by `enabled` in the `database` section, which only `config/development.yaml` sets.
+
+## The Auth API
+
+The server can also serve a [Firebase Auth-compatible API](../../docs/auth-spec.md): sign-up and sign-in with an email and password, anonymous users, and custom tokens of your own backend, with ID and refresh tokens. Firebase Auth SDKs connect to it with their emulator hook:
+
+```javascript
+connectAuthEmulator(auth, 'https://auth.example.com', { disableWarnings: true });
+```
+
+To turn it on:
+
+1. Generate a signing key, an API key and an admin key, and set them in `config/<environment>.yaml` as the command prints:
+
+    ```bash
+    dart bin/keys.dart
+    ```
+
+2. Create its tables:
+
+    ```bash
+    dart bin/migrate.dart up
+    ```
+
+3. For custom tokens, add `custom_token` to `auth.sign_in_methods` and a key to `auth.custom_token_keys`. `dart bin/token.dart --uid alice` then mints a token to try.
+
+4. For password resets, email verification and sign-in by email link, set `auth.email`: an SMTP server, or `transport: log` in development, which writes the emails, with their links, to the log. Add `email_link` to `auth.sign_in_methods` for email links. The links lead to `/auth/action`, a page the server serves, unless `auth.email.action_url` names your app's own.
+
+5. For sign-in with Google, GitHub or any OpenID Connect provider, add them to `auth.providers`. Apps sign in with the provider's credential, as `signInWithCredential(auth, GoogleAuthProvider.credential(idToken))`; the server can also run the redirect for clients without the provider's SDK (`createAuthUri`).
+
+Your backend manages users with the admin key, sent as `Authorization: Bearer <admin key>`:
+
+```bash
+# Set custom claims, which rules read as auth.token.role
+curl -X POST -H "Authorization: Bearer $ADMIN_KEY" \
+  -d '{"localId": "<uid>", "customAttributes": "{\"role\": \"editor\"}"}' \
+  http://localhost:3000/identitytoolkit.googleapis.com/v1/accounts:update
+
+# List users, and make a password reset link without sending it
+curl -H "Authorization: Bearer $ADMIN_KEY" \
+  'http://localhost:3000/identitytoolkit.googleapis.com/v1/accounts:batchGet?maxResults=100'
+curl -X POST -H "Authorization: Bearer $ADMIN_KEY" \
+  -d '{"requestType": "PASSWORD_RESET", "email": "alice@example.com", "returnOobLink": true}' \
+  http://localhost:3000/identitytoolkit.googleapis.com/v1/accounts:sendOobCode
+```
+
+The keys in `config/keys/` are kept out of the repository. Serve the API over HTTPS: in production, it refuses requests that did not come over HTTPS.
 
 ## Resources
 

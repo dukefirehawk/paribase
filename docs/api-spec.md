@@ -1,6 +1,6 @@
 # Senangin REST API Specification
 
-Status: **Draft**. Phases 1 to 3 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`); the parts of later phases are answered with a `400` until they are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
+Status: **Draft**. Phases 1 to 4 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`); the parts of later phases are answered with a `400` until they are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
 
 Senangin serves the [Firebase Realtime Database REST API](https://firebase.google.com/docs/reference/rest/database) on top of RethinkDB. A client written against that API should work against Senangin once its base URL is changed. Where Senangin cannot behave like Firebase, this document says so under **Differences from Firebase**.
 
@@ -248,8 +248,8 @@ The response is `200` with `Content-Type: text/event-stream` and `Cache-Control:
 | `put` | `{"path": <path relative to the URL>, "data": <value>}` | First with the whole value at `/`, then for each change; the value `null` means deleted |
 | `patch` | `{"path": …, "data": {<child>: <value>, …}}` | Not sent by v1: every change is a `put` |
 | `keep-alive` | `null` | Every 30 seconds without other events |
-| `cancel` | `"<reason>"` | With [rules](#8-authentication-and-rules), when they stop allowing the read; the stream then closes. Not sent before phase 4. |
-| `auth_revoked` | `"<reason>"` | With [tokens](#81-tokens), when the token expires; the stream then closes, and the client reconnects with a new token. Not sent before phase 4. |
+| `cancel` | `null` | When the [rules](#8-authentication-and-rules) stop allowing the read; the stream then closes |
+| `auth_revoked` | `"<reason>"` | With [tokens](#81-tokens), when the token expires, or its user's `validSince` passes its `iat`, or its user is disabled or deleted; the stream then closes, and the client reconnects with a new token |
 
 - **Errors before the stream starts** (an invalid path, query parameters or `shallow` on a stream, the database not being available) are ordinary JSON error responses.
 - **Errors after the stream started:** the server closes the stream, and the client reconnects.
@@ -292,13 +292,53 @@ Two details of `rethinkdb.table_config` shape how the server uses it:
 
 ## 8. Authentication and rules
 
+Phase 4 is built after phase A of the [Auth API](auth-spec.md#12-implementation-phases), which issues the tokens it checks.
+
 ### 8.1 Tokens
 
-The `auth` (or `access_token`) parameter carries a JWT signed with `jwt_secret` from `config/`, as issued by `angel3_auth`. Its claims become `auth` in the rules (`auth.uid` is its `sub`). A missing token makes `auth` `null`. An invalid or expired token is a `401`.
+The database API checks the ID tokens of Senangin's [Firebase Auth–compatible API](auth-spec.md#31-id-tokens).
+
+- **Where the token comes from:** the `auth` query parameter, as in Firebase, or the `Authorization: Bearer <ID token>` header, which keeps tokens out of access logs.
+  - `access_token` is accepted as another name for `auth`.
+  - A request that has both a parameter and a header is a `400`.
+  - An `Authorization` header of another scheme is a `401`.
+- **Verification:** a token is valid when every one of these holds:
+  - it is signed with RS256 by one of the keys of `auth.signing_keys`, named by its `kid`;
+  - its `iss` is `auth.issuer` and its `aud` is `auth.project_id`;
+  - it has not expired (`exp`);
+  - it was not issued before its user's `validSince` (`iat`), so that revoked tokens stop working at once.
+
+  Verification uses the `auth` section of `config/` and the `_auth_users` table, whether or not the Auth API's routes are enabled. Without signing keys, every token is refused. A token whose user does not exist, or is disabled, is refused too.
+- **Caching:** the users' `validSince` are kept in memory by each server process, which follows `_auth_users`' changefeed. A revocation therefore reaches every process.
+- **No token:** `auth` is `null`.
+- **An invalid, expired or revoked token** is a `401` with `{"error": "Invalid token."}`, or `{"error": "Expired token."}` for one that has expired. The request is not served as anonymous.
+- **Admin requests:** `Authorization: Bearer <admin key>`, with one of `auth.admin_keys`, makes the request an admin request. The rules do not apply to admin requests, as in Firebase's Admin SDK. Only admin requests can read and write the rules.
+
+In the rules, `auth` has the shape of the Firebase Realtime Database's:
+
+```json
+{
+  "uid": "<sub>",
+  "provider": "<firebase.sign_in_provider: password, anonymous, custom, …>",
+  "token": {"email": "…", "email_verified": true, "name": "…", "role": "editor", …}
+}
+```
+
+`auth.token` holds every claim of the ID token, including the custom claims (see the Auth API's [3.1](auth-spec.md#31-id-tokens)).
 
 ### 8.2 Rules
 
-Rules are read from and written to `/.settings/rules.json`, which only an admin token can access. They are stored in the `_rules` table. Senangin supports a subset of Firebase's rules language:
+Rules are read from and written to `/.settings/rules.json`, by admin requests only:
+
+- **`GET`** returns the rules, as they were written.
+- **`PUT`** of new rules responds `{"status": "ok"}`. The rules are checked first, and rules that cannot be parsed, or that use what is not supported, are a `400` naming what is wrong. Nothing is saved then, so a mistake cannot lock everyone out.
+- **Format:** the rules are JSON. Firebase's comments (`//`) are not supported.
+
+**Storage.** The rules are stored in the `_rules` table (created by `dart bin/migrate.dart up`, or by the first `PUT`).
+- **Every process follows them:** each server process keeps them in memory and follows the table's changefeed, so a change reaches every process at once.
+- **Invalid stored rules:** rules written to the table directly, which fail to parse, allow nothing until they are replaced.
+
+Senangin supports a subset of Firebase's rules language, so that rules written for Firebase within that subset work unchanged:
 
 ```json
 {
@@ -308,19 +348,34 @@ Rules are read from and written to `/.settings/rules.json`, which only an admin 
     "users": {
       "$uid": {
         ".read": "auth != null",
-        ".write": "auth != null && auth.uid == $uid"
+        ".write": "auth != null && auth.uid == $uid && auth.token.email_verified == true"
       }
+    },
+    "posts": {
+      ".read": true,
+      ".write": "auth.token.role == 'editor'"
     }
   }
 }
 ```
 
-- `.read` and `.write` take `true`, `false`, or an expression combining `auth != null`, `auth == null`, `auth.uid == $<variable>` and `auth.<claim> == '<string>'` with `&&`, `||` and `!`.
-- `$<name>` keys match any key and bind it to the variable.
-- As in Firebase, a rule that allows access at a path allows it for everything below.
-- The default rules, when none are set, allow reads and writes by authenticated users only.
-- `.validate`, `.indexOn`, `data`, `newData` and `root` are rejected with `400` in v1.
-- A request that the rules do not allow is a `401` with `{"error": "Permission denied"}`.
+- **Values:** `.read` and `.write` take `true`, `false`, or an expression.
+- **Expressions** combine comparisons with `&&`, `||`, `!` and parentheses:
+  - A comparison compares two **operands** with `==` or `!=` (or `===` and `!==`, as in Firebase).
+  - An operand is `auth`, `auth.uid`, `auth.provider`, `auth.token.<claim>`, a string in single or double quotes, `true`, `false`, `null`, a number, or a `$<variable>`. A claim can be nested (`auth.token.firebase.sign_in_provider`).
+  - An operand alone, such as `auth.token.admin`, is true when it is `true`.
+  - A claim that the token does not have is `null`, and `auth.<anything>` is `null` when `auth` is `null`.
+- **Variables:** a `$<name>` key matches any key and binds it to the variable. A level has at most one variable, and a named key at the same level takes precedence over it. A variable can only be used below the key that binds it.
+- **Inheritance:** as in Firebase, a rule that allows access at a path allows it for everything below.
+- **Rules are not filters**, as in Firebase. A read of a path needs a rule that allows it at that path or above: rules that allow each child do not allow a read of the parent. So `GET /users.json` is denied even if every user can read `/users/<own uid>`. This holds for queries and `shallow`, which are checked at their path.
+- **Writes:**
+  - a `POST` is checked at the path of its new child;
+  - a `PATCH` is checked at each path it writes, and writes nothing unless every path is allowed.
+- **Defaults:** when no rules are set, the `default_rules` of the `database` section apply.
+  - `authenticated` (the default) allows reads and writes by signed-in users only.
+  - `public` allows everything. It is meant for development only: `config/development.yaml` sets it, so that requests without tokens work there.
+- **Not supported in v1:** `.validate`, `.indexOn`, `data`, `newData`, `root`, `now`, and methods (`.contains()`, `.matches()`, …) are rejected with `400`.
+- **Denied requests** are a `401` with `{"error": "Permission denied"}`.
 
 ## 9. Errors
 
@@ -366,7 +421,7 @@ database:
 | 1 (done) | Routing, paths, `GET`/`PUT`/`POST`/`PATCH`/`DELETE`, push IDs, value normalisation, `print`, `shallow`, method override, errors |
 | 2 (done) | Filtering, ETags and conditional writes, server values |
 | 3 (done) | Streaming |
-| 4 | Tokens and rules |
+| 4 (done) | Tokens and rules. Built after phase A of the [Auth API](auth-spec.md#12-implementation-phases), which issues the tokens. |
 | 5 | `senangin_client`: a Dart client for this API, built on `angel3_client` |
 
 Later, and outside this document: a subset of the Firebase Auth REST API (`identitytoolkit.googleapis.com/v1/accounts:*`), and a file storage API modelled on Cloud Storage for Firebase. The Firestore API is not planned.

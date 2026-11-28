@@ -1,0 +1,477 @@
+import 'dart:async';
+
+import 'package:angel3_framework/angel3_framework.dart';
+import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
+import 'package:logging/logging.dart';
+
+import '../auth/errors.dart';
+import '../auth/tokens.dart';
+import 'errors.dart';
+import 'rules.dart';
+
+/// Who makes a request: an admin, a user of an ID token, or no one.
+class Requester {
+  /// Whether the request has an admin key, and so is not limited by the
+  /// rules.
+  final bool admin;
+
+  /// The rules' `auth`: `{uid, provider, token}`, or `null` without a token.
+  final Map<String, Object?>? auth;
+
+  /// When the token was issued and expires, in seconds since the epoch.
+  final int? issuedAt, expiresAt;
+
+  const Requester._(this.admin, this.auth, this.issuedAt, this.expiresAt);
+
+  static const anonymous = Requester._(false, null, null, null);
+  static const administrator = Requester._(true, null, null, null);
+
+  factory Requester.user(Map<String, Object?> claims) => Requester._(
+    false,
+    {
+      'uid': claims['sub'],
+      'provider': (claims['firebase'] as Map?)?['sign_in_provider'],
+      'token': claims,
+    },
+    claims['iat'] as int,
+    claims['exp'] as int,
+  );
+
+  String? get uid => auth?['uid'] as String?;
+}
+
+/// What revokes a user's tokens: its `validSince`, and whether it is
+/// disabled.
+class UserStatus {
+  final int validSince;
+  final bool disabled;
+
+  const UserStatus({required this.validSince, this.disabled = false});
+}
+
+/// The current rules, and their changes.
+abstract class RulesSource {
+  /// Completes once the rules are known.
+  Future<void> get ready;
+  RuleSet get current;
+
+  /// An event each time the rules change.
+  Stream<void> get changes;
+
+  Future<void> save(RuleSet rules);
+}
+
+/// The statuses of the users of the Auth API, and their changes.
+abstract class UserStatuses {
+  /// The status of [uid], or `null` if there is no such user.
+  Future<UserStatus?> status(String uid);
+
+  /// The uid of each user whose status changes.
+  Stream<String> get changes;
+}
+
+/// Rules kept in memory, for tests and for a server without a database.
+class MemoryRules implements RulesSource {
+  @override
+  RuleSet current;
+  final _changes = StreamController<void>.broadcast(sync: true);
+
+  MemoryRules(this.current);
+
+  @override
+  Future<void> get ready => Future.value();
+
+  @override
+  Stream<void> get changes => _changes.stream;
+
+  @override
+  Future<void> save(RuleSet rules) async {
+    current = rules;
+    _changes.add(null);
+  }
+}
+
+/// User statuses kept in memory, for tests.
+class MemoryUserStatuses implements UserStatuses {
+  final statuses = <String, UserStatus>{};
+  final _changes = StreamController<String>.broadcast(sync: true);
+
+  @override
+  Future<UserStatus?> status(String uid) async => statuses[uid];
+
+  /// Sets the status of [uid], or deletes the user for `null`.
+  void set(String uid, UserStatus? status) {
+    if (status == null) {
+      statuses.remove(uid);
+    } else {
+      statuses[uid] = status;
+    }
+    _changes.add(uid);
+  }
+
+  @override
+  Stream<String> get changes => _changes.stream;
+}
+
+/// Authenticates database requests, and checks them against the rules (see
+/// `docs/api-spec.md`, 8).
+class DatabaseSecurity {
+  /// The verifier of ID tokens, or `null` if no signing keys are configured,
+  /// when every token is refused.
+  final IdTokens? idTokens;
+  final Set<String> adminKeys;
+  final RulesSource rules;
+  final UserStatuses? users;
+
+  DatabaseSecurity({
+    this.idTokens,
+    this.adminKeys = const {},
+    required this.rules,
+    this.users,
+  });
+
+  /// Security that allows every request, without tokens, as the database API
+  /// was before its phase 4: for tests of the other parts of the API.
+  factory DatabaseSecurity.allowAll() =>
+      DatabaseSecurity(rules: MemoryRules(RuleSet.public));
+
+  /// Who makes [req]: its admin key, or the user of its ID token, from the
+  /// `auth` (or `access_token`) parameter or the `Authorization` header.
+  Future<Requester> authenticate(
+    RequestContext req,
+    Map<String, String> query,
+  ) async {
+    await rules.ready;
+    var header = req.headers?.value('authorization');
+    String? bearer;
+    if (header != null) {
+      if (!header.toLowerCase().startsWith('bearer ')) {
+        throw const DatabaseException(401, 'Invalid token.');
+      }
+      bearer = header.substring(7).trim();
+    }
+    var parameter = query['auth'] ?? query['access_token'];
+    if (bearer != null && parameter != null) {
+      throw const DatabaseException.badRequest(
+        'A request can have a token in the auth parameter or in the '
+        'Authorization header, not both.',
+      );
+    }
+    if (bearer != null && adminKeys.any((key) => _equal(key, bearer!))) {
+      return Requester.administrator;
+    }
+    var token = bearer ?? parameter;
+    if (token == null) return Requester.anonymous;
+
+    var verifier = idTokens;
+    if (verifier == null) throw const DatabaseException(401, 'Invalid token.');
+    Map<String, Object?> claims;
+    try {
+      claims = verifier.verify(token);
+    } on AuthException catch (e) {
+      throw DatabaseException(
+        401,
+        e.message == AuthException.tokenExpired.message
+            ? 'Expired token.'
+            : 'Invalid token.',
+      );
+    }
+    var requester = Requester.user(claims);
+    if (!await isValid(requester)) {
+      throw const DatabaseException(401, 'Invalid token.');
+    }
+    return requester;
+  }
+
+  /// Whether the token of [requester] is still valid: not expired, and of a
+  /// user that exists, is not disabled, and has not revoked it since.
+  Future<bool> isValid(Requester requester) async {
+    var uid = requester.uid;
+    if (requester.admin || uid == null) return true;
+    if (requester.expiresAt! <= epochSeconds()) return false;
+    var status = await users?.status(uid);
+    return status != null &&
+        !status.disabled &&
+        requester.issuedAt! >= status.validSince;
+  }
+
+  /// Throws `401 Permission denied` unless [requester] can read [keys].
+  void checkRead(Requester requester, List<String> keys) {
+    if (!canRead(requester, keys)) throw permissionDenied;
+  }
+
+  /// Throws `401 Permission denied` unless [requester] can write every path
+  /// of [paths].
+  void checkWrite(Requester requester, Iterable<List<String>> paths) {
+    if (requester.admin) return;
+    for (var keys in paths) {
+      if (!rules.current.canWrite(keys, requester.auth)) {
+        throw permissionDenied;
+      }
+    }
+  }
+
+  bool canRead(Requester requester, List<String> keys) =>
+      requester.admin || rules.current.canRead(keys, requester.auth);
+
+  static const permissionDenied = DatabaseException(401, 'Permission denied');
+
+  static bool _equal(String a, String b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+}
+
+/// The rules of the `_rules` table, which every server process follows with
+/// a changefeed, so that a change reaches each of them.
+class RethinkRules implements RulesSource {
+  final Connection connection;
+  final RethinkDb r;
+  final String database;
+
+  /// The rules when none are set.
+  final RuleSet defaults;
+  final Logger _logger;
+
+  /// Rules that allow nothing, used while stored rules cannot be read.
+  static final _denyAll = RuleSet.parse('{"rules": {}}');
+
+  RuleSet _current;
+  final _ready = Completer<void>();
+  final _changes = StreamController<void>.broadcast(sync: true);
+  Cursor? _feed;
+  Timer? _retry;
+  var _closed = false;
+
+  RethinkRules(
+    this.connection,
+    this.r, {
+    required this.database,
+    required this.defaults,
+    Logger? logger,
+  }) : _current = defaults,
+       _logger = logger ?? Logger('senangin.rules') {
+    _follow();
+  }
+
+  Table get _table => r.db(database).table('_rules');
+
+  @override
+  Future<void> get ready => _ready.future;
+
+  @override
+  RuleSet get current => _current;
+
+  @override
+  Stream<void> get changes => _changes.stream;
+
+  Future<void> _follow() async {
+    try {
+      var feed =
+          await _table
+                  .get('rules')
+                  .changes({'include_initial': true})
+                  .run(connection)
+              as Cursor;
+      if (_closed) {
+        await feed.close();
+        return;
+      }
+      _feed = feed;
+      feed.listen(
+        (event) => _set((event as Map)['new_val'] as Map?),
+        onError: (Object e) => _lost(e),
+        onDone: () => _lost(StateError('The rules feed ended.')),
+      );
+    } catch (e) {
+      _lost(e);
+    }
+  }
+
+  void _set(Map? document) {
+    RuleSet rules;
+    if (document == null) {
+      rules = defaults;
+    } else {
+      try {
+        rules = RuleSet.parse(document['source'] as String);
+      } catch (e) {
+        // Written to the table directly, as save checks the rules.
+        _logger.severe('The stored rules are invalid: nothing is allowed.', e);
+        rules = _denyAll;
+      }
+    }
+    _current = rules;
+    if (!_ready.isCompleted) _ready.complete();
+    _changes.add(null);
+  }
+
+  void _lost(Object error) {
+    if (_closed) return;
+    _feed = null;
+    if (error is RqlError && error.message.contains('does not exist')) {
+      // No rules were ever saved: the defaults apply until some are.
+      _current = defaults;
+    } else {
+      _logger.warning('The rules feed failed: retrying.', error);
+    }
+    if (!_ready.isCompleted) _ready.complete();
+    _retry?.cancel();
+    _retry = Timer(const Duration(seconds: 5), _follow);
+  }
+
+  @override
+  Future<void> save(RuleSet rules) async {
+    try {
+      await r.db(database).tableCreate('_rules').run(connection);
+      await _table.wait().run(connection);
+    } on ReqlOpFailedError catch (e) {
+      if (!e.message.contains('already exists')) rethrow;
+    }
+    await _table
+        .insert(
+          {'id': 'rules', 'source': rules.source},
+          {'conflict': 'replace'},
+        )
+        .run(connection);
+    _current = rules;
+    _changes.add(null);
+    if (_feed == null) {
+      _retry?.cancel();
+      unawaited(_follow());
+    }
+  }
+
+  Future<void> close() async {
+    _closed = true;
+    _retry?.cancel();
+    await _feed?.close();
+  }
+}
+
+/// The statuses of the users of `_auth_users`, kept in memory by each server
+/// process, which follows the table's changefeed, so that a revocation
+/// reaches each of them.
+class RethinkUserStatuses implements UserStatuses {
+  final Connection connection;
+  final RethinkDb r;
+  final String database;
+  final Logger _logger;
+
+  /// The statuses known, by uid; `null` for a user that does not exist.
+  final _cache = <String, UserStatus?>{};
+
+  /// The number of changes of each uid seen, so that a read made while the
+  /// user changed is not cached.
+  final _versions = <String, int>{};
+  final _changes = StreamController<String>.broadcast(sync: true);
+
+  static const _maxCached = 100000;
+
+  Cursor? _feed;
+  var _live = false;
+  Future<void>? _starting;
+  var _closed = false;
+
+  RethinkUserStatuses(
+    this.connection,
+    this.r, {
+    required this.database,
+    Logger? logger,
+  }) : _logger = logger ?? Logger('senangin.users');
+
+  Table get _table => r.db(database).table('_auth_users');
+
+  @override
+  Stream<String> get changes => _changes.stream;
+
+  @override
+  Future<UserStatus?> status(String uid) async {
+    await (_starting ??= _start());
+    if (_live && _cache.containsKey(uid)) return _cache[uid];
+    var version = _versions[uid] ?? 0;
+    Map? document;
+    try {
+      document = await _table.get(uid).run(connection) as Map?;
+    } on ReqlOpFailedError catch (e) {
+      // Without the Auth API's tables, there are no users.
+      if (e.message.contains('does not exist')) return null;
+      rethrow;
+    }
+    var status = _of(document);
+    if (_live && (_versions[uid] ?? 0) == version) {
+      if (_cache.length >= _maxCached) _cache.clear();
+      _cache[uid] = status;
+    }
+    return status;
+  }
+
+  static UserStatus? _of(Map? document) => document == null
+      ? null
+      : UserStatus(
+          validSince: (document['validSince'] as num).toInt(),
+          disabled: document['disabled'] as bool? ?? false,
+        );
+
+  Future<void> _start() async {
+    try {
+      var feed =
+          await _table
+                  .pluck('id', 'validSince', 'disabled')
+                  .changes({'include_states': true})
+                  .run(connection)
+              as Cursor;
+      if (_closed) {
+        await feed.close();
+        return;
+      }
+      var ready = Completer<void>();
+      _feed = feed;
+      feed.listen(
+        (event) {
+          event as Map;
+          if (event['state'] == 'ready' && !ready.isCompleted) {
+            _live = true;
+            ready.complete();
+          }
+          if (event.containsKey('state')) return;
+          var document = (event['new_val'] ?? event['old_val']) as Map;
+          var uid = document['id'] as String;
+          _versions[uid] = (_versions[uid] ?? 0) + 1;
+          if (_cache.containsKey(uid)) {
+            _cache[uid] = _of(event['new_val'] as Map?);
+          }
+          _changes.add(uid);
+        },
+        onError: (Object e) => _lost(e),
+        onDone: () => _lost(StateError('The users feed ended.')),
+      );
+      await ready.future.timeout(const Duration(seconds: 10));
+    } catch (e) {
+      _lost(e);
+    }
+  }
+
+  void _lost(Object error) {
+    if (_closed) return;
+    _live = false;
+    _cache.clear();
+    _feed = null;
+    if (!(error is RqlError && error.message.contains('does not exist'))) {
+      _logger.warning('The users feed failed: retrying.', error);
+    }
+    // Statuses are read from the table each time until the feed is back.
+    Timer(const Duration(seconds: 5), () {
+      if (!_closed) _starting = _start();
+    });
+  }
+
+  Future<void> close() async {
+    _closed = true;
+    await _feed?.close();
+  }
+}

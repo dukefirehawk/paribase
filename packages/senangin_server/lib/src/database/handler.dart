@@ -11,6 +11,8 @@ import 'errors.dart';
 import 'paths.dart';
 import 'push_ids.dart';
 import 'query.dart';
+import 'rules.dart';
+import 'security.dart';
 import 'store.dart';
 import 'values.dart';
 import 'values.dart' as values show shallow;
@@ -31,6 +33,9 @@ class DatabaseApi {
   /// every request is a `503`.
   final DatabaseStore? store;
 
+  /// Who makes requests, and what the rules let them do.
+  final DatabaseSecurity security;
+
   /// The largest request body, in bytes.
   final int maxBodyBytes;
 
@@ -43,6 +48,7 @@ class DatabaseApi {
 
   DatabaseApi(
     this.store, {
+    required this.security,
     this.maxBodyBytes = 16 * 1024 * 1024,
     this.keepAliveInterval = const Duration(seconds: 30),
     PushIdGenerator? pushIds,
@@ -60,9 +66,24 @@ class DatabaseApi {
     var pretty = false;
     try {
       pretty = _print(query) == 'pretty';
+      if (path == '/.settings/rules.json') {
+        _store;
+        var requester = await security.authenticate(req, query);
+        await _send(
+          res,
+          await _rules(req, _method(req, query), requester),
+          method: 'GET',
+          query: query,
+          pretty: pretty,
+        );
+        return false;
+      }
       var keys = parseRequestPath(path)!;
       var method = _method(req, query);
-      var response = await _handle(req, res, method, keys, query);
+      // Without the database, a request is a 503 before its token is checked.
+      _store;
+      var requester = await security.authenticate(req, query);
+      var response = await _handle(req, res, method, keys, query, requester);
       if (identical(response, _streamed)) return false;
       await _send(res, response, method: method, query: query, pretty: pretty);
     } on PreconditionFailed catch (e) {
@@ -83,6 +104,7 @@ class DatabaseApi {
     String method,
     List<String> keys,
     Map<String, String> query,
+    Requester requester,
   ) async {
     var wantsETag = req.headers?.value('x-firebase-etag') == 'true';
     var ifMatch = _ifMatch(req, method, keys);
@@ -100,9 +122,10 @@ class DatabaseApi {
         if ((req.headers?.value('accept') ?? '').contains(
           'text/event-stream',
         )) {
-          await _stream(req, res, keys, query);
+          await _stream(req, res, keys, query, requester);
           return _streamed;
         }
+        security.checkRead(requester, keys);
         var shallow = _flag(query, 'shallow');
         var filter = DatabaseQuery.parse(query);
         if (shallow && filter != null) {
@@ -121,6 +144,7 @@ class DatabaseApi {
 
       case 'PUT':
         _notAtRoot(keys, method);
+        security.checkWrite(requester, [keys]);
         var value = _tableValue(
           keys,
           normalize(await _body(req), depth: keys.length, now: now),
@@ -137,6 +161,7 @@ class DatabaseApi {
         _notAtRoot(keys, method);
         var id = _pushIds.next();
         var child = [...keys, id];
+        security.checkWrite(requester, [child]);
         var value = normalize(await _body(req), depth: child.length, now: now);
         await _store.write([PathWrite(child, value)]);
         return {'name': id};
@@ -168,6 +193,8 @@ class DatabaseApi {
           );
         });
         _checkNoOverlap(writes);
+        // Every path must be allowed, or nothing is written.
+        security.checkWrite(requester, [for (var write in writes) write.keys]);
         var written = await _store.write(writes);
         // The body, with its server values replaced by what they wrote.
         var keysOfBody = body.keys.toList();
@@ -178,6 +205,7 @@ class DatabaseApi {
 
       case 'DELETE':
         _notAtRoot(keys, method);
+        security.checkWrite(requester, [keys]);
         await _store.write([PathWrite(keys, null, ifMatch: ifMatch)]);
         if (wantsETag || ifMatch != null) res.headers['etag'] = etagOf(null);
         return null;
@@ -194,7 +222,9 @@ class DatabaseApi {
     ResponseContext res,
     List<String> keys,
     Map<String, String> query,
+    Requester requester,
   ) async {
+    security.checkRead(requester, keys);
     if (DatabaseQuery.parse(query) != null) {
       throw const DatabaseException.badRequest(
         'Query parameters are not supported on streams yet.',
@@ -273,6 +303,37 @@ class DatabaseApi {
       }
     });
 
+    // The stream ends when the rules stop allowing the read (`cancel`), or
+    // when its token expires or is revoked (`auth_revoked`).
+    var ending = false;
+    void end(String event, Object? data) {
+      if (closed || ending) return;
+      ending = true;
+      send(event, data);
+      // Closed once the event is written, which close would drop.
+      writing = writing.whenComplete(close);
+    }
+
+    var rulesChanged = security.rules.changes.listen((_) {
+      if (!security.canRead(requester, keys)) end('cancel', null);
+    });
+    Timer? expiry;
+    StreamSubscription<String>? userChanged;
+    if (requester.uid case var uid?) {
+      var left =
+          requester.expiresAt! * 1000 - DateTime.now().millisecondsSinceEpoch;
+      expiry = Timer(Duration(milliseconds: left.clamp(0, 1 << 31)), () {
+        end('auth_revoked', 'The credential has expired.');
+      });
+      userChanged = security.users?.changes
+          .where((changed) => changed == uid)
+          .listen((_) async {
+            if (!await security.isValid(requester)) {
+              end('auth_revoked', 'The credential was revoked.');
+            }
+          });
+    }
+
     try {
       put(events.current);
       while (await events.moveNext()) {
@@ -284,9 +345,43 @@ class DatabaseApi {
       }
     } finally {
       keepAlive.cancel();
+      expiry?.cancel();
+      await rulesChanged.cancel();
+      await userChanged?.cancel();
       close();
       await writing;
       socket.destroy();
+    }
+  }
+
+  /// Reads or writes the rules, at `/.settings/rules.json`, for admin
+  /// requests only.
+  Future<Object?> _rules(
+    RequestContext req,
+    String method,
+    Requester requester,
+  ) async {
+    if (!requester.admin) throw DatabaseSecurity.permissionDenied;
+    switch (method) {
+      case 'GET':
+        await security.rules.ready;
+        return jsonDecode(security.rules.current.source);
+      case 'PUT':
+        RuleSet rules;
+        try {
+          rules = RuleSet.parse(utf8.decode(await _bodyBytes(req)));
+        } on RulesException catch (e) {
+          throw DatabaseException.badRequest(e.message);
+        } on FormatException {
+          throw const DatabaseException.badRequest('The rules are not UTF-8.');
+        }
+        await security.rules.save(rules);
+        return {'status': 'ok'};
+      default:
+        throw DatabaseException(
+          405,
+          'The rules can only be read (GET) and written (PUT).',
+        );
     }
   }
 
@@ -385,6 +480,17 @@ class DatabaseApi {
   }
 
   Future<Object?> _body(RequestContext req) async {
+    var bytes = await _bodyBytes(req);
+    try {
+      return jsonDecode(utf8.decode(bytes));
+    } on FormatException {
+      throw const DatabaseException.badRequest(
+        "Invalid data; couldn't parse JSON object, array, or value.",
+      );
+    }
+  }
+
+  Future<List<int>> _bodyBytes(RequestContext req) async {
     var bytes = <int>[];
     await for (var chunk in req.body ?? const Stream<List<int>>.empty()) {
       bytes.addAll(chunk);
@@ -395,13 +501,7 @@ class DatabaseApi {
         );
       }
     }
-    try {
-      return jsonDecode(utf8.decode(bytes));
-    } on FormatException {
-      throw const DatabaseException.badRequest(
-        "Invalid data; couldn't parse JSON object, array, or value.",
-      );
-    }
+    return bytes;
   }
 
   Future<void> _send(

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:angel3_configuration/angel3_configuration.dart';
 import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 import 'package:file/local.dart';
+import 'package:senangin_server/src/auth/store.dart';
 import 'package:senangin_server/src/config/plugins/rethinkdb.dart';
 import 'package:senangin_server/src/services/services.dart' show tables;
 
@@ -41,6 +42,14 @@ void main(List<String> args) async {
         print('Created the table "$table".');
       }
     }
+    // The rules of the database API.
+    existing = await r.db(database).tableList().run(connection) as List;
+    if (!existing.contains('_rules')) {
+      await r.db(database).tableCreate('_rules').run(connection);
+      print('Created the table "_rules".');
+    }
+    // The tables of the Auth API, and their indexes.
+    await AuthStore(connection, r, database: database).ensureTables();
     print('The database "$database" is up to date.');
   } finally {
     connection.close();

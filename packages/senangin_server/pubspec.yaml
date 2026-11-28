@@ -22,11 +22,15 @@ dependencies:
   belatuk_rethinkdb: ^2.0.0
   http_parser: ^4.1.2
   crypto: ^3.0.8
+  hashlib: ^2.4.4
+  angel3_oidc_server: ^10.0.1
+  jose_plus: ^1.0.1
+  mailer: ^7.3.0
+  http: ^1.6.0
 dev_dependencies:
   angel3_test: ^10.0.0
   build_runner: ^2.15.0
   io: ^1.0.0
   test: ^1.31.0
   lints: ^6.0.0
-  http: ^1.6.0
   async: ^2.13.1

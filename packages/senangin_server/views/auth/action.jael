@@ -1,0 +1,17 @@
+<extend src="../layout.jael">
+    <block name="content">
+        <div class="title">{{ title }}</div>
+        <p if=message != null>{{ message }}</p>
+        <form if=form method="post" action="/auth/action">
+            <input type="hidden" name="mode" value="resetPassword">
+            <input type="hidden" name="oobCode" value=oobCode>
+            <input type="hidden" name="apiKey" value=apiKey>
+            <input if=continueUrl != null type="hidden" name="continueUrl" value=continueUrl>
+            <p>
+                <input type="password" name="newPassword" placeholder="New password" autocomplete="new-password" required="required" minlength=minLength>
+            </p>
+            <p><button type="submit">Save</button></p>
+        </form>
+        <p if=continueUrl != null && form != true><a href=continueUrl>Continue</a></p>
+    </block>
+</extend>

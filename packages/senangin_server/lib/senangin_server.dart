@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:angel3_framework/angel3_framework.dart';
 import 'package:file/local.dart';
 
+import 'src/auth/auth.dart' as auth;
 import 'src/config/config.dart' as configuration;
 import 'src/database/database.dart' as database;
 import 'src/routes/routes.dart' as routes;
@@ -18,6 +19,7 @@ Future configureServer(Angel app) async {
   // Set up our application, using the plug-ins defined with this project.
   await app.configure(configuration.configureServer(fs));
   await app.configure(services.configureServer);
+  await app.configure(auth.configureServer);
   // Before the routes, whose static files would answer the database's paths.
   await app.configure(database.configureServer);
   await app.configure(routes.configureServer(fs));

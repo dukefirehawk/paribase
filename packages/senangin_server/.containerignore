@@ -10,3 +10,5 @@ test/
 build/
 pubspec.lock
 contrib/
+
+config/keys/

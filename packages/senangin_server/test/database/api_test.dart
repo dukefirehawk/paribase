@@ -198,7 +198,11 @@ void main() async {
 
 Future<TestClient> _client(DatabaseStore? store, {int? maxBodyBytes}) async {
   var app = Angel();
-  var api = DatabaseApi(store, maxBodyBytes: maxBodyBytes ?? 16 * 1024 * 1024);
+  var api = DatabaseApi(
+    store,
+    security: DatabaseSecurity.allowAll(),
+    maxBodyBytes: maxBodyBytes ?? 16 * 1024 * 1024,
+  );
   app.fallback(api.handleRequest);
   app.fallback((req, res) => 'not the database');
   return connectTo(app);

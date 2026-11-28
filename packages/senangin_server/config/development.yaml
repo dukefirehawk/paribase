@@ -2,5 +2,7 @@
 debug: true
 database:
   enabled: true
+  # Everyone can read and write until rules are set: development only.
+  default_rules: public
   auto_create_tables: true
   max_body_bytes: 16777216
