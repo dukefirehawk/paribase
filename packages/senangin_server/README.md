@@ -28,7 +28,11 @@ The Senangin server, built on the [Angel3 framework](https://angel3-framework.we
     dart bin/migrate.dart up
     ```
 
-    It only adds what is missing, so run it again after adding a table to `tables` in `lib/src/services/services.dart`.
+    It only adds what is missing, so run it again after adding a table. It creates the tables of the services, listed in `tables` in `lib/src/services/services.dart`, and those of `database.tables` in `config/`, such as the tables of the [database API](#the-database-api). `database.tables` can be set without changing the code, as `SENANGIN__DATABASE__TABLES='[users, posts]'`:
+
+    ```bash
+    SENANGIN__DATABASE__TABLES='[users, posts]' dart bin/migrate.dart up
+    ```
 
 ### Development
 
@@ -147,7 +151,7 @@ app.findHookedService('api/sample')!.afterCreated.listen((event) {
 
 ## The database API
 
-In development, the server also serves the [Firebase Realtime Database REST API](../../docs/api-spec.md) at every path ending in `.json`: each child of the root is a table, and each child of a table a document.
+The server also serves the [Firebase Realtime Database REST API](../../docs/api-spec.md) at every path ending in `.json`: each child of the root is a table, and each child of a table a document.
 
 ```bash
 curl -X PUT -d '{"name": "Alice"}' http://localhost:3000/users/alice.json
@@ -183,7 +187,18 @@ Rules can also check the data: `.validate` rules check what a write makes, and `
 }}}}
 ```
 
-The API is turned on by `enabled` in the `database` section, which only `config/development.yaml` sets.
+The `database` section of `config/` configures the API:
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` | Serves the API |
+| `default_rules` | `authenticated`, and `public` in `development.yaml` | The rules until some are set |
+| `auto_create_tables` | `true` | Creates a table on the first write under it |
+| `tables` | `[]` | The tables for `bin/migrate.dart up` to create |
+
+In production, turn `auto_create_tables` off and list the tables in `tables` instead: several server processes writing to a new table at once can create duplicate tables.
+
+Web apps of other origins can call the API from a browser when their origin is in `auth.allowed_origins`, which the Auth API answers too (see [CORS](../../docs/api-spec.md#12-browsers-cors)).
 
 ## The Auth API
 
