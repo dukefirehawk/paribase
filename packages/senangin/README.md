@@ -1,11 +1,11 @@
-# senangin_client
+# senangin
 
 A Dart client of a [Senangin](../../README.md) server: its Firebase Auth–compatible sign-in ([`docs/auth-spec.md`](../../docs/auth-spec.md)) and its Firebase Realtime Database–compatible JSON database ([`docs/api-spec.md`](../../docs/api-spec.md)). It is built on [`angel3_client`](https://pub.dev/packages/angel3_client), and works on the Dart VM, in Flutter and on the web.
 
 ## Connecting
 
 ```dart
-import 'package:senangin_client/senangin_client.dart';
+import 'package:senangin/senangin.dart';
 
 var senangin = Senangin.connect(
   'https://senangin.example.com',

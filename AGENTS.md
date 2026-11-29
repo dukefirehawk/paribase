@@ -57,7 +57,7 @@ The Angel3 server.
 - **The starter services:** `lib/src/services/services.dart` serves `greetings` at `/api/greetings` and `/ws`. These are not covered by the rules or authentication.
 - **Views:** `views/` holds the Jael templates, including `auth/email.jael` and `auth/action.jael`.
 
-### `senangin_client`
+### `senangin`
 
 The Dart client of both APIs, built on `angel3_client`.
 
@@ -67,7 +67,7 @@ The Dart client of both APIs, built on `angel3_client`.
 
 ### `senangin_integration_test`
 
-The tests of `senangin_client` against a server, in a package of their own so that the client does not depend on `senangin_server`. It has no `lib/`.
+The tests of the `senangin` client against a server, in a package of their own so that the client does not depend on `senangin_server`. It has no `lib/`.
 
 - **Server:** `test/client_test.dart` starts one in the test process with `SenanginTestServer`, of `senangin_server`'s public `lib/testing.dart`. It does not import `senangin_server`'s `src/`.
 - **Faults:** `HttpProbe`, an HTTP client the tests give `Senangin`, counts token refreshes and makes requests fail as the network or a failing server does.

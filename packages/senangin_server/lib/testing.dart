@@ -1,4 +1,4 @@
-/// A Senangin server for the tests of its clients, as `senangin_client`'s:
+/// A Senangin server for the tests of its clients, as `senangin`'s:
 /// its Auth and database APIs over RethinkDB, served on a local port, with
 /// keys made for each server and settings that keep tests fast.
 ///

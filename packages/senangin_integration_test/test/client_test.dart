@@ -4,16 +4,16 @@ import 'dart:convert';
 import 'package:angel3_client/base_angel_client.dart';
 import 'package:async/async.dart';
 import 'package:http/http.dart' as http;
-import 'package:senangin_client/senangin_client.dart';
+import 'package:senangin/senangin.dart';
 import 'package:senangin_server/testing.dart';
 import 'package:test/test.dart';
 
-const testDatabase = 'senangin_client_test';
+const testDatabase = 'senangin_test';
 
 void main() async {
   var available = await SenanginTestServer.isAvailable();
 
-  group('senangin_client', () {
+  group('senangin', () {
     late SenanginTestServer server;
     late List<Senangin> clients;
 

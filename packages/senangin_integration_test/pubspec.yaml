@@ -1,5 +1,5 @@
 name: senangin_integration_test
-description: Tests of senangin_client against a Senangin server
+description: Tests of the senangin client against a Senangin server
 publish_to: none
 resolution: workspace
 environment:
@@ -9,6 +9,6 @@ dev_dependencies:
   async: ^2.13.1
   http: ^1.6.0
   lints: ^6.0.0
-  senangin_client: ^1.0.0
+  senangin: ^1.0.0
   senangin_server: ^1.0.0
   test: ^1.31.0

@@ -1,7 +1,7 @@
-name: senangin_client
+name: senangin
 version: 1.0.0
 description: Dart client of the Senangin server's database and Auth APIs
-publish_to: none
+
 resolution: workspace
 environment:
   sdk: '>=3.13.0 <4.0.0'

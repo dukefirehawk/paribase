@@ -2,8 +2,6 @@
 
 ## 1.0.0
 
-* Initial release
-
 ### New in 1.0.0
 
 * **Auth:** Sign-up and sign-in (email and password, anonymous, custom tokens, email links, identity providers' credentials), the account (profile, password, linking, unlinking, deletion), and email actions. ID tokens are refreshed before they expire, and sessions can be kept by a `SessionStorage`.

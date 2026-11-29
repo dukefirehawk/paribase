@@ -1,4 +1,4 @@
-import 'package:senangin_client/src/values.dart';
+import 'package:senangin/src/values.dart';
 import 'package:test/test.dart';
 
 void main() {

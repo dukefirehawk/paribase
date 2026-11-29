@@ -374,7 +374,7 @@ Each subscription is followed as a stream of [7.1](#71-changefeeds) is, by its o
 
 #### The client
 
-In phase 7, `senangin_client` follows its `onValue` and `onEvent` streams over one shared socket in browsers, where streams of 7 do not work. On the Dart VM and in Flutter it can do so too, with `database.transport = StreamTransport.webSocket`; the default there stays the streams of 7.
+In phase 7, the `senangin` client follows its `onValue` and `onEvent` streams over one shared socket in browsers, where streams of 7 do not work. On the Dart VM and in Flutter it can do so too, with `database.transport = StreamTransport.webSocket`; the default there stays the streams of 7.
 - **The socket:** it is opened with the first stream, and closed a while after the last one ends.
 - **Tokens:** a refreshed ID token is sent with `auth`, without reconnecting.
 - **After a lost connection,** the client reconnects with backoff, sends its token, and subscribes again with the same `id`s.
@@ -670,7 +670,7 @@ database:
 | 2 (done) | Filtering, ETags and conditional writes, server values |
 | 3 (done) | Streaming |
 | 4 (done) | Tokens and rules. Built after phase A of the [Auth API](auth-spec.md#12-implementation-phases), which issues the tokens. |
-| 5 (done) | `senangin_client`: a Dart client for this API and the Auth API, built on `angel3_client` (see its [README](../packages/senangin_client/README.md)) |
+| 5 (done) | `senangin`: a Dart client for this API and the Auth API, built on `angel3_client` (see its [README](../packages/senangin/README.md)) |
 | 6a (done) | Data in rules: `.validate`, `data` and `newData` in `.write` and `.validate`, snapshot and string methods, operators and `now`, checked atomically per document ([8.3](#83-data-in-rules)) |
 | 6b (done) | `.matches()` with bounded regular expressions; `data` in `.read`, checked on reads and on each event of a stream; `root`, as a check that is not atomic ([8.4](#84-regular-expressions-data-in-reads-and-root)) |
 | 7 (done) | Streams over a WebSocket: `/.streams`, with authentication by message, many subscriptions per connection, pausing on `auth_revoked`, and a client transport for browsers ([7.2](#72-streams-over-a-websocket)) |

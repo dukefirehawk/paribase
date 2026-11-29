@@ -1,11 +1,11 @@
-name: senangin
+name: senangin_workspace
 
 publish_to: none
 environment:
   sdk: '>=3.13.0 <4.0.0'
 
 workspace:
-  - packages/senangin_client
+  - packages/senangin
   - packages/senangin_integration_test
   - packages/senangin_server
 
