@@ -1,7 +1,6 @@
 import 'package:angel3_framework/angel3_framework.dart';
 import 'package:angel3_test/angel3_test.dart';
 import 'package:senangin_server/senangin_server.dart';
-import 'package:senangin_server/src/services/services.dart' as services;
 import 'package:test/test.dart';
 
 // Angel3 also includes facilities to make testing easier.
@@ -33,18 +32,10 @@ void main() async {
     expect(response, hasStatus(200));
   });
 
-  test('without a database, the services are 503', () async {
-    // An application that could not connect to the database, so that no
-    // `Connection` is registered.
-    var app = Angel();
-    await app.configure(services.configureServer);
-    var rethinkdb = await connectTo(app);
-
+  test('the sample service of the template is not served', () async {
     for (var path in ['/api/sample', '/api/sample/1']) {
-      var response = await rethinkdb.get(Uri.parse(path));
-      expect(response, hasStatus(503), reason: path);
-      expect(response.body, contains('The database is not available.'));
+      var response = await client.get(Uri.parse(path));
+      expect(response, hasStatus(404), reason: path);
     }
-    await rethinkdb.close();
   });
 }

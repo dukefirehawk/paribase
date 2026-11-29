@@ -4,14 +4,16 @@ import 'package:angel3_framework/angel3_framework.dart';
 import 'package:angel3_websocket/server.dart';
 
 /// Serves WebSockets at `/ws`, which push the events of every service to the
-/// clients connected, and let them call the services.
+/// clients connected, and let them call the services. There are no services
+/// yet (see `services/services.dart`), so it has nothing to serve until one is
+/// added.
 ///
 /// With the changefeed of `RethinkService`, a client is told of every change
-/// to the `sample` table, once, whoever made it: a REST request or a
-/// WebSocket client, as `api/sample::created`, `::modified`, `::updated` or
-/// `::removed`, or another instance of the server or a query in the database,
-/// as `::created`, `::updated` or `::removed`, as the changefeed does not tell
-/// a modify from an update.
+/// to a service's table, once, whoever made it: as `<path>::created`,
+/// `::modified`, `::updated` or `::removed`.
+///
+/// The database API's live changes are not served here, but by server-sent
+/// events and by the WebSocket of `/.streams`.
 ///
 /// Read more here:
 /// * https://pub.dev/packages/angel3_websocket

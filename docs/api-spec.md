@@ -1,6 +1,6 @@
 # Senangin REST API Specification
 
-Status: **Draft**. Phases 1 to 7 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`). Rules that use what later phases add are refused with a `400` until those phases are implemented. The `sample` table is also served at `/api/sample` and `/ws`.
+Status: **Draft**. Phases 1 to 7 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`). Rules that use what later phases add are refused with a `400` until those phases are implemented.
 
 Senangin serves the [Firebase Realtime Database REST API](https://firebase.google.com/docs/reference/rest/database) on top of RethinkDB. A client written against that API should work against Senangin once its base URL is changed. Where Senangin cannot behave like Firebase, this document says so under **Differences from Firebase**.
 
@@ -60,7 +60,7 @@ Each child of a table is stored as one RethinkDB document:
 - `id` is the document key and `value` is the JSON value at `/<table>/<id>`, which can be any JSON value, including a string or a number.
 - Storing the value under `value` keeps user data apart from `id`, so a child named `id` does not collide with the primary key.
 - Responses never include the `id` and `value` wrapping.
-- Documents without a `value` field, such as those of the `sample` service, are not part of the tree.
+- Documents without a `value` field, such as those that an Angel3 service writes to the same table, are not part of the tree.
 
 ### 2.3 Values
 
@@ -313,7 +313,7 @@ The protocol is Senangin's own. It is not Firebase's, whose WebSocket protocol i
 
 - **The endpoint:** `GET /.streams`, upgraded to a WebSocket (RFC 6455), over `ws://` or, in production, `wss://`.
   - No key of the database can start with `.`, so the path does not collide with the database's paths.
-  - It does not collide with the `/ws` of the `sample` service either.
+  - It does not collide with the `/ws` of the Angel3 services either.
 - **The protocol version:** the client asks for the subprotocol `senangin.v1` (`Sec-WebSocket-Protocol`). A request without it is a `400`, before the upgrade.
 - **Messages:** every message is a text frame of one JSON object, with a `type`. A binary frame, a message that is not such an object, or one of an unknown `type`, closes the connection with `1002` (protocol error).
 - **Size:** a client's message is at most 64 KB (`1009` otherwise). A frame larger than 1 MB is refused as it is read, with `1002`, so that no message is kept whole in memory before it is refused. The server's messages are as large as the values they send.

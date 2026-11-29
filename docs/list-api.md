@@ -189,5 +189,4 @@ These have no Firebase equivalent:
 | `GET /.streams` (WebSocket) | Many database streams over one WebSocket, with Senangin's own protocol ([api-spec.md, 7.2](api-spec.md#72-streams-over-a-websocket)) |
 | `GET /.well-known/jwks.json` | The public keys of the ID tokens |
 | `/auth/action` | The page that the links in emails open: password reset, email verification, email sign-in |
-| `/api/sample`, `/api/sample/:id` | An Angel3 REST service on the `sample` table |
-| `/ws` | Angel3's WebSocket transport for the `/api/…` services |
+| `/ws` | Angel3's WebSocket transport, for services that you add to the server. It serves none by default. |

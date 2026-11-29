@@ -54,7 +54,7 @@ The Angel3 server.
   - **Passwords** (`passwords.dart`): Argon2id, hashed in another isolate.
   - **Other files:** `email.dart` (SMTP or log), `providers.dart` (OpenID Connect and GitHub) and `config.dart`.
 - **`lib/testing.dart`**: `SenanginTestServer`, a server of both APIs on a local port for the tests of clients, with keys made for it, cheap password hashing and no rate limits.
-- **The starter services:** `lib/src/services/services.dart` serves `sample` at `/api/sample` and `/ws`. These are not covered by the rules or authentication.
+- **Services:** `lib/src/services/services.dart` mounts the application's own Angel3 services, served at their path and over `/ws`. There are none: the `sample` service of the template was removed, as services are not covered by the rules or authentication.
 - **Views:** `views/` holds the Jael templates, including `auth/email.jael` and `auth/action.jael`.
 - **Container image:** `Containerfile` builds from the workspace's root (`podman build -f packages/senangin_server/Containerfile .`), as pub resolves the server's dependencies there. It copies the pubspec of every package of the workspace, so add new packages to it. `.containerignore` is at the root. `contrib/deployment/compose.yaml` runs the image with RethinkDB.
 

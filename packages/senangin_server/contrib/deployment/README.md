@@ -29,7 +29,7 @@ podman-compose -f contrib/deployment/compose.yaml down
 podman-compose -f contrib/deployment/compose.yaml down -v
 ```
 
-Then open <http://localhost:3000>, the REST API at <http://localhost:3000/api/sample>, or the WebSockets at `ws://localhost:3000/ws`.
+Then open <http://localhost:3000>. The database API is at every path ending in `.json`, for the tables of `SENANGIN__DATABASE__TABLES` (see [Overriding `config/`](#overriding-config)), as `http://localhost:3000/users.json`.
 
 `podman compose` (with a space) works too, but it runs whichever compose provider is installed. If that is Docker Compose, it fails with "failed to connect to the docker API" until the Podman socket is enabled.
 

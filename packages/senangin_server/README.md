@@ -1,6 +1,6 @@
 # Senangin Server
 
-The Senangin server, built on the [Angel3 framework](https://angel3-framework.web.app), a full-stack Web framework in Dart. It serves a [Firebase Realtime Database–compatible API](#the-database-api) and a [Firebase Auth–compatible API](#the-auth-api) over RethinkDB. It also serves the REST and WebSocket API of a `sample` service, from the template it started from, stored in RethinkDB with [`angel3_rethinkdb`](https://pub.dev/packages/angel3_rethinkdb), which follows the table's changefeed, so WebSocket clients are told of every change to it, whoever made it.
+The Senangin server, built on the [Angel3 framework](https://angel3-framework.web.app), a full-stack Web framework in Dart. It serves a [Firebase Realtime Database–compatible API](#the-database-api) and a [Firebase Auth–compatible API](#the-auth-api) over RethinkDB.
 
 ## Installation & Setup
 
@@ -22,7 +22,7 @@ The Senangin server, built on the [Angel3 framework](https://angel3-framework.we
 
    A new RethinkDB server's `admin` user has no password. Set one before exposing the server, as with `rethinkdb --initial-password <password>` on its first start.
 
-4. Create the database and its `sample` table. RethinkDB does not create them when they are first written to:
+4. Create the database and its tables. RethinkDB does not create them when they are first written to:
 
     ```bash
     dart bin/migrate.dart up
@@ -95,59 +95,11 @@ Before deploying, generate the secrets of the Auth API with `dart bin/keys.dart`
 
     See [contrib/deployment/README.md](contrib/deployment/README.md).
 
-## Using the API
+## Adding services
 
-`RethinkService` serves the `sample` table as a REST API, in `lib/src/services/services.dart`:
+The server has no services of its own: it serves the [database API](#the-database-api) and the [Auth API](#the-auth-api). To add a REST API of your own, mount an Angel3 service in `lib/src/services/services.dart`, as a [`RethinkService`](https://pub.dev/packages/angel3_rethinkdb) over a table, and add its table to `tables` there. Services are served at their path, and over the WebSockets of `ws://localhost:3000/ws` (`lib/src/config/plugins/websocket.dart`).
 
-```bash
-# Add a record
-curl -X POST -H 'Content-Type: application/json' \
-  -d '{"message": "Hello"}' http://localhost:3000/api/sample
-
-# List them, or find them by a field
-curl http://localhost:3000/api/sample
-curl 'http://localhost:3000/api/sample?message=Hello'
-
-# Read, change or delete one, by the `id` it was given
-curl http://localhost:3000/api/sample/<id>
-curl -X PATCH -H 'Content-Type: application/json' \
-  -d '{"message": "Hi"}' http://localhost:3000/api/sample/<id>
-curl -X DELETE http://localhost:3000/api/sample/<id>
-```
-
-If the server could not connect to the database when it started, the API answers `503 Service Unavailable`.
-
-### WebSockets
-
-Clients connected to `ws://localhost:3000/ws` are told of every change to the `sample` table, made through any instance of the server or directly in the database, as JSON events:
-
-```json
-{"eventName": "api/sample::created", "data": {"id": "<id>", "message": "Hello"}}
-```
-
-The event names are `api/sample::created`, `::modified`, `::updated` and `::removed`. A change made through the API is told with the name of its method (`::modified` for a `PATCH`), and one made outside it, as directly in the database, as `::created`, `::updated` or `::removed`, as the changefeed does not tell a modify from an update. Each change is told once. Try it in a browser's console:
-
-```javascript
-const ws = new WebSocket('ws://localhost:3000/ws');
-ws.onmessage = (m) => console.log(JSON.parse(m.data));
-```
-
-Clients can call the service over the socket too, by sending `api/sample::index`, `::read`, `::create`, `::modify`, `::update` or `::remove`:
-
-```javascript
-ws.send(JSON.stringify({eventName: 'api/sample::create', data: {message: 'Hi'}}));
-ws.send(JSON.stringify({eventName: 'api/sample::index'}));
-```
-
-Dart clients can use the `browser` or `io` client of [`angel3_websocket`](https://pub.dev/packages/angel3_websocket), which reconnect by themselves. `lib/src/config/plugins/websocket.dart` serves the WebSockets; every service mounted with `app.use` is served over them too.
-
-On the server, listen to the service's events, which fire for the same changes:
-
-```dart
-app.findHookedService('api/sample')!.afterCreated.listen((event) {
-  print('New record: ${event.result}');
-});
-```
+Neither the rules nor the ID tokens of the database API apply to services: check requests in the service's own hooks, or anyone who can reach the server can use them.
 
 ## The database API
 

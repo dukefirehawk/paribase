@@ -2,15 +2,14 @@
 import 'dart:async';
 
 import 'package:angel3_framework/angel3_framework.dart';
-import 'package:angel3_rethinkdb/angel3_rethinkdb.dart';
-import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 
 import '../database/errors.dart';
 import '../database/paths.dart';
 
 /// The tables of the services, which `bin/migrate.dart up` creates, as
-/// RethinkDB does not create them when they are first written to.
-const tables = ['sample'];
+/// RethinkDB does not create them when they are first written to. Add the
+/// table of each service of [configureServer] here.
+const tables = <String>[];
 
 /// The tables that `bin/migrate.dart up` creates: [tables], then those of
 /// `database.tables` in [configuration], such as the tables of the database
@@ -48,38 +47,27 @@ List<String> tablesToCreate(Map configuration) {
   return result;
 }
 
-/// Configure our application to use *services*.
-/// Services must be wired to the app via `app.use`.
+/// Mounts the application's own services, with `app.use`. There are none
+/// yet: the database API and the Auth API are configured apart, in
+/// `lib/src/database/` and `lib/src/auth/`.
 ///
-/// They provide many benefits, such as instant REST API generation,
-/// and respond to both REST and WebSockets.
+/// A service serves a REST API, and its events over the WebSockets of `/ws`
+/// (`config/plugins/websocket.dart`). Neither the rules of the database API
+/// nor its tokens apply to services: check requests in the service's own
+/// hooks. For one over a RethinkDB table, with `angel3_rethinkdb`:
+///
+/// ```dart
+/// if (app.container.has<Connection>()) {
+///   var r = app.container.make<RethinkDb>();
+///   var connection = app.container.make<Connection>();
+///   app.use('/api/notes', RethinkService(connection, r.table('notes')));
+/// }
+/// ```
+///
+/// and add `notes` to [tables]. Without a `Connection`, the server could not
+/// connect to the database when it started (see `config/plugins/rethinkdb.dart`).
 ///
 /// Read more here:
 /// * https://angel3-docs.dukefirehawk.com/guides/service-basics
 /// * https://pub.dev/packages/angel3_rethinkdb
-Future configureServer(Angel app) async {
-  // The sample records, stored in the `sample` table: `GET`, `POST`, `PATCH`,
-  // `PUT` and `DELETE` on `/api/sample` and `/api/sample/:id`.
-  //
-  // The service also listens to the table's changefeed, so a change made by
-  // anyone, in any instance of the server, fires the `afterCreated`,
-  // `afterUpdated` and `afterRemoved` events of
-  // `app.findHookedService('api/sample')`, e.g. to push it to clients over
-  // WebSockets with `angel3_websocket`.
-  if (app.container.has<Connection>()) {
-    var r = app.container.make<RethinkDb>();
-    var connection = app.container.make<Connection>();
-    app.use('/api/sample', RethinkService(connection, r.table('sample')));
-  } else {
-    // The server could not connect to the database when it started (see
-    // `config/plugins/rethinkdb.dart`).
-    Never unavailable(RequestContext req, ResponseContext res) =>
-        throw AngelHttpException(
-          statusCode: 503,
-          message: 'The database is not available.',
-        );
-    app
-      ..all('/api/sample', unavailable)
-      ..all('/api/sample/:id', unavailable);
-  }
-}
+Future<void> configureServer(Angel app) async {}

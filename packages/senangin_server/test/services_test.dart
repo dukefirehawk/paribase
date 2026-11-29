@@ -22,7 +22,7 @@ void main() {
       expect(
         tablesToCreate({
           'database': {
-            'tables': ['users', 'posts', 'users', tables.first],
+            'tables': ['users', 'posts', 'users'],
           },
         }),
         [...tables, 'users', 'posts'],

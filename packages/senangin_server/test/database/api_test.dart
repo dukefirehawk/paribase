@@ -256,11 +256,12 @@ void main() async {
       );
       var client = await _client(store);
       await clear(store);
-      await client.put(Uri.parse('/sample/a.json'), body: '"Hi"');
-      await r.table('sample').insert({'id': 'b', 'message': 'Hello'}).run(db);
-      expect(await _get(client, '/sample.json'), {'a': 'Hi'});
-      expect(await _get(client, '/sample.json?shallow=true'), {'a': 'Hi'});
-      await client.delete(Uri.parse('/sample/a.json'));
+      // As a service of `angel3_rethinkdb` would write them.
+      await client.put(Uri.parse('/notes/a.json'), body: '"Hi"');
+      await r.table('notes').insert({'id': 'b', 'message': 'Hello'}).run(db);
+      expect(await _get(client, '/notes.json'), {'a': 'Hi'});
+      expect(await _get(client, '/notes.json?shallow=true'), {'a': 'Hi'});
+      await client.delete(Uri.parse('/notes/a.json'));
       expect(await _get(client, '/.json?shallow=true'), isNull);
       await client.close();
     });
