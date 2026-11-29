@@ -7,8 +7,8 @@ import 'package:angel3_websocket/server.dart';
 /// clients connected, and let them call the services.
 ///
 /// With the changefeed of `RethinkService`, a client is told of every change
-/// to the `greetings` table, once, whoever made it: a REST request or a
-/// WebSocket client, as `api/greetings::created`, `::modified`, `::updated` or
+/// to the `sample` table, once, whoever made it: a REST request or a
+/// WebSocket client, as `api/sample::created`, `::modified`, `::updated` or
 /// `::removed`, or another instance of the server or a query in the database,
 /// as `::created`, `::updated` or `::removed`, as the changefeed does not tell
 /// a modify from an update.

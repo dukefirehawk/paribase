@@ -40,7 +40,7 @@ void main() async {
     await app.configure(services.configureServer);
     var rethinkdb = await connectTo(app);
 
-    for (var path in ['/api/greetings', '/api/greetings/1']) {
+    for (var path in ['/api/sample', '/api/sample/1']) {
       var response = await rethinkdb.get(Uri.parse(path));
       expect(response, hasStatus(503), reason: path);
       expect(response.body, contains('The database is not available.'));

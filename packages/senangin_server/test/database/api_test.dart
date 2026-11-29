@@ -158,14 +158,11 @@ void main() async {
       );
       var client = await _client(store);
       await clear(store);
-      await client.put(Uri.parse('/greetings/a.json'), body: '"Hi"');
-      await r
-          .table('greetings')
-          .insert({'id': 'b', 'message': 'Hello'})
-          .run(db);
-      expect(await _get(client, '/greetings.json'), {'a': 'Hi'});
-      expect(await _get(client, '/greetings.json?shallow=true'), {'a': 'Hi'});
-      await client.delete(Uri.parse('/greetings/a.json'));
+      await client.put(Uri.parse('/sample/a.json'), body: '"Hi"');
+      await r.table('sample').insert({'id': 'b', 'message': 'Hello'}).run(db);
+      expect(await _get(client, '/sample.json'), {'a': 'Hi'});
+      expect(await _get(client, '/sample.json?shallow=true'), {'a': 'Hi'});
+      await client.delete(Uri.parse('/sample/a.json'));
       expect(await _get(client, '/.json?shallow=true'), isNull);
       await client.close();
     });

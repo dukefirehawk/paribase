@@ -54,7 +54,7 @@ The Angel3 server.
   - **Passwords** (`passwords.dart`): Argon2id, hashed in another isolate.
   - **Other files:** `email.dart` (SMTP or log), `providers.dart` (OpenID Connect and GitHub) and `config.dart`.
 - **`lib/testing.dart`**: `SenanginTestServer`, a server of both APIs on a local port for the tests of clients, with keys made for it, cheap password hashing and no rate limits.
-- **The starter services:** `lib/src/services/services.dart` serves `greetings` at `/api/greetings` and `/ws`. These are not covered by the rules or authentication.
+- **The starter services:** `lib/src/services/services.dart` serves `sample` at `/api/sample` and `/ws`. These are not covered by the rules or authentication.
 - **Views:** `views/` holds the Jael templates, including `auth/email.jael` and `auth/action.jael`.
 
 ### `senangin`

@@ -7,7 +7,7 @@ import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 
 /// The tables of the services, which `bin/migrate.dart up` creates, as
 /// RethinkDB does not create them when they are first written to.
-const tables = ['greetings'];
+const tables = ['sample'];
 
 /// Configure our application to use *services*.
 /// Services must be wired to the app via `app.use`.
@@ -19,18 +19,18 @@ const tables = ['greetings'];
 /// * https://angel3-docs.dukefirehawk.com/guides/service-basics
 /// * https://pub.dev/packages/angel3_rethinkdb
 Future configureServer(Angel app) async {
-  // The greetings, stored in the `greetings` table: `GET`, `POST`, `PATCH`,
-  // `PUT` and `DELETE` on `/api/greetings` and `/api/greetings/:id`.
+  // The sample records, stored in the `sample` table: `GET`, `POST`, `PATCH`,
+  // `PUT` and `DELETE` on `/api/sample` and `/api/sample/:id`.
   //
   // The service also listens to the table's changefeed, so a change made by
   // anyone, in any instance of the server, fires the `afterCreated`,
   // `afterUpdated` and `afterRemoved` events of
-  // `app.findHookedService('api/greetings')`, e.g. to push it to clients over
+  // `app.findHookedService('api/sample')`, e.g. to push it to clients over
   // WebSockets with `angel3_websocket`.
   if (app.container.has<Connection>()) {
     var r = app.container.make<RethinkDb>();
     var connection = app.container.make<Connection>();
-    app.use('/api/greetings', RethinkService(connection, r.table('greetings')));
+    app.use('/api/sample', RethinkService(connection, r.table('sample')));
   } else {
     // The server could not connect to the database when it started (see
     // `config/plugins/rethinkdb.dart`).
@@ -40,7 +40,7 @@ Future configureServer(Angel app) async {
           message: 'The database is not available.',
         );
     app
-      ..all('/api/greetings', unavailable)
-      ..all('/api/greetings/:id', unavailable);
+      ..all('/api/sample', unavailable)
+      ..all('/api/sample/:id', unavailable);
   }
 }
