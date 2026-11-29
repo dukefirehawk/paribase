@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:angel3_configuration/angel3_configuration.dart';
 import 'package:file/local.dart';
 import 'package:senangin_server/src/auth/tokens.dart';
+import 'package:senangin_server/src/config/config.dart'
+    show configurationEnvPrefix;
 
 /// Mints a custom token (docs/auth-spec.md, 3.4), signed with an HS256 secret
 /// of `auth.custom_token_keys`, for development and scripts:
@@ -51,6 +53,7 @@ void main(List<String> args) async {
 
   var configuration = await loadStandaloneConfiguration(
     const LocalFileSystem(),
+    envPrefix: configurationEnvPrefix,
   );
   var keys =
       (configuration['auth'] as Map?)?['custom_token_keys'] as Map? ?? {};

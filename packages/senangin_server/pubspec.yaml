@@ -9,7 +9,7 @@ dependencies:
   belatuk_pretty_logging: ^7.0.0
   belatuk_rethinkdb: ^2.0.0
   angel3_auth: ^10.0.0
-  angel3_configuration: ^10.0.0
+  angel3_configuration: ^10.1.0
   angel3_framework: ^10.0.0
   angel3_jael: ^10.0.0
   angel3_rethinkdb: ^10.0.1

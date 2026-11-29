@@ -91,6 +91,7 @@ The tests of the `senangin` client against a server, in a package of their own s
   - **Environment variables:**
     - `RETHINKDB_HOST`, `RETHINKDB_USERNAME` and `RETHINKDB_PASSWORD` override the `rethinkdb` section.
     - `SENANGIN_AUTH_SIGNING_KEYS`, `SENANGIN_AUTH_ADMIN_KEYS`, `SENANGIN_AUTH_SMTP_PASSWORD` and `SENANGIN_AUTH_<PROVIDER>_CLIENT_SECRET` hold the Auth API's secrets.
+    - `SENANGIN__<key>__<key>…` override any value of `config/`, with two underscores between the keys (`SENANGIN__AUTH__ENABLED=true` for `auth.enabled`), through `angel3_configuration`'s `envPrefix`. Values are converted to the type of the one they override. Every entry point passes `configurationEnvPrefix` (`lib/src/config/config.dart`) to the loader.
   - **The database API** is on only in `development.yaml` (`database.enabled`), where `default_rules: public` lets requests without tokens through until rules are set.
   - **The Auth API** is off by default (`auth.enabled`): `bin/keys.dart` prints what to configure.
 - **Configuration sections**:

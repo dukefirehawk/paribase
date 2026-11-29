@@ -8,6 +8,8 @@ The Senangin server, built on the [Angel3 framework](https://angel3-framework.we
 2. Install RethinkDB 2.4 or later.
 3. Update the `rethinkdb` section in the `config/default.yaml` file with the server, the database to use and RethinkDB's `admin` user. The `RETHINKDB_HOST`, `RETHINKDB_USERNAME` and `RETHINKDB_PASSWORD` environment variables, if set, override its `host`, `username` and `password`.
 
+    Any value of `config/` can be overridden by an environment variable named `SENANGIN__` and its keys, with two underscores between them, as `SENANGIN__AUTH__ENABLED=true` for `auth.enabled`, or `SENANGIN__AUTH__API_KEYS='[key1, key2]'`. A value is converted to the type of the one it overrides, and lists and maps are in YAML. Variables whose value is empty are ignored.
+
    ```yaml
    rethinkdb:
      host: localhost

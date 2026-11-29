@@ -48,6 +48,23 @@ The server and the migrations read the `rethinkdb` section of `config/`, except 
 
 RethinkDB's web UI is not published. To open it at <http://localhost:8080>, uncomment `ports` of `rethinkdb` in `compose.yaml`.
 
+### Overriding `config/`
+
+The image includes `config/`. Its values can be overridden without rebuilding the image, by environment variables named `SENANGIN__` and the keys, with two underscores between them. `migrate` and `server` pass on these from the environment, or the `.env` file, only when they are set there:
+
+| Variable | Overrides |
+| --- | --- |
+| `SENANGIN__AUTH__ENABLED` | `auth.enabled`: `true` turns the Auth API on |
+| `SENANGIN__AUTH__ISSUER` | `auth.issuer`: the public URL of the server |
+| `SENANGIN__AUTH__API_KEYS` | `auth.api_keys`, as a YAML list: `[key1, key2]` |
+| `SENANGIN__AUTH__ALLOWED_ORIGINS` | `auth.allowed_origins`, as a YAML list |
+| `SENANGIN__AUTH__SIGN_IN_METHODS` | `auth.sign_in_methods`, as a YAML list: `[password, email_link]` |
+| `SENANGIN__DATABASE__ENABLED` | `database.enabled`: `true` turns the database API on |
+| `SENANGIN__DATABASE__DEFAULT_RULES` | `database.default_rules` |
+| `SENANGIN__RETHINKDB__DATABASE_NAME` | `rethinkdb.database_name` |
+
+A value is converted to the type of the one it overrides; one that cannot be, as `SENANGIN__AUTH__ENABLED=yes`, is reported in the log, and the value of `config/` is kept. To override another value, add its variable to `x-config-env` in `compose.yaml`, as `SENANGIN__AUTH__ID_TOKEN_LIFETIME_SECONDS:`.
+
 ### The Auth API's secrets
 
 `server` passes on these variables from the environment, or the `.env` file, only when they are set there. A variable set but empty would override `config/` with nothing, as an empty list of admin keys.
@@ -64,7 +81,7 @@ For an OpenID Connect provider `oidc.<name>`, add `SENANGIN_AUTH_OIDC_<NAME>_CLI
 
 The paths of `SENANGIN_AUTH_SIGNING_KEYS` are read in the container, whose working directory is `/app`: `config/keys/<file>.json` is a key of `SENANGIN_KEYS_DIR`. A key that cannot be read stops the server when it starts.
 
-The secrets do not turn the Auth API on: set `enabled`, `api_keys` and `issuer` in the `auth` section of `config/production.yaml`, which the image includes, and rebuild it (`up --build`). `bin/keys.dart` prints them:
+The secrets do not turn the Auth API on: set `SENANGIN__AUTH__ENABLED`, `SENANGIN__AUTH__API_KEYS` and `SENANGIN__AUTH__ISSUER` too (see [Overriding `config/`](#overriding-config)). `bin/keys.dart` prints the keys:
 
 ```bash
 # From packages/senangin_server

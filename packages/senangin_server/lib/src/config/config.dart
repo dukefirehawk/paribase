@@ -7,11 +7,19 @@ import 'package:file/file.dart';
 
 import 'plugins/plugins.dart' as plugins;
 
+/// The prefix of the environment variables that override the values of
+/// `config/`: `SENANGIN__<key>__<key>…`, with two underscores between the
+/// keys, as `SENANGIN__AUTH__ENABLED=true` for `auth.enabled`. Values are
+/// converted to the type of the one they override.
+const configurationEnvPrefix = 'SENANGIN';
+
 /// This is a perfect place to include configuration and load plug-ins.
 AngelConfigurer configureServer(FileSystem fileSystem) {
   return (Angel app) async {
     // Load configuration from the `config/` directory.
-    await app.configure(configuration(fileSystem));
+    await app.configure(
+      configuration(fileSystem, envPrefix: configurationEnvPrefix),
+    );
 
     // Configure our application to render Jael templates from the `views/` directory.
     await app.configure(jael(fileSystem.directory('views')));

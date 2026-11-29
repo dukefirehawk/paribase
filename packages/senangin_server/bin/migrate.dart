@@ -6,6 +6,8 @@ import 'package:file/local.dart';
 import 'package:senangin_server/src/auth/store.dart';
 import 'package:senangin_server/src/config/plugins/rethinkdb.dart';
 import 'package:senangin_server/src/services/services.dart' show tables;
+import 'package:senangin_server/src/config/config.dart'
+    show configurationEnvPrefix;
 
 /// Creates the database and the tables of the services, which RethinkDB does
 /// not create when they are first written to:
@@ -23,6 +25,7 @@ void main(List<String> args) async {
 
   var configuration = await loadStandaloneConfiguration(
     const LocalFileSystem(),
+    envPrefix: configurationEnvPrefix,
   );
   var database = databaseName(configuration);
   var r = RethinkDb();

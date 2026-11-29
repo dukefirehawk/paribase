@@ -12,6 +12,22 @@ x-database-env: &database-env
   RETHINKDB_USERNAME: admin
   RETHINKDB_PASSWORD: ${DB_PASSWORD:-App1970#}
 
+# Overrides of the values of `config/`, passed on from the environment or the
+# `.env` file only when they are set there: `SENANGIN__<key>__<key>…`, with two
+# underscores between the keys, as `SENANGIN__AUTH__ENABLED=true` for
+# `auth.enabled`. Values are converted to the type of the one they override,
+# and lists are in YAML (`[a, b]`). Add other keys of `config/` the same way.
+# Both `migrate` and `server` read them, so that they agree on the database.
+x-config-env: &config-env
+  SENANGIN__RETHINKDB__DATABASE_NAME:
+  SENANGIN__DATABASE__ENABLED:
+  SENANGIN__DATABASE__DEFAULT_RULES:
+  SENANGIN__AUTH__ENABLED:
+  SENANGIN__AUTH__ISSUER:
+  SENANGIN__AUTH__API_KEYS:
+  SENANGIN__AUTH__ALLOWED_ORIGINS:
+  SENANGIN__AUTH__SIGN_IN_METHODS:
+
 services:
   rethinkdb:
     image: docker.io/library/rethinkdb:2.4
@@ -49,7 +65,7 @@ services:
     image: localhost/senangin:latest
     command: ["/app/bin/migrate", "up"]
     environment:
-      <<: *database-env
+      <<: [*database-env, *config-env]
       ANGEL_ENV: production
       RETHINKDB_HOST: rethinkdb
     depends_on:
@@ -66,7 +82,7 @@ services:
     # serves the pages and the files of `web/`, which the image includes.
     image: localhost/senangin:latest
     environment:
-      <<: *database-env
+      <<: [*database-env, *config-env]
       ANGEL_ENV: production
       RETHINKDB_HOST: rethinkdb
       # The secrets of the Auth API, passed on from the environment or the

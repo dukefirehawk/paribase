@@ -7,6 +7,8 @@ import 'package:belatuk_pretty_logging/belatuk_pretty_logging.dart';
 import 'package:file/local.dart';
 import 'package:logging/logging.dart';
 import 'package:senangin_server/senangin_server.dart';
+import 'package:senangin_server/src/config/config.dart'
+    show configurationEnvPrefix;
 
 void main() async {
   hierarchicalLoggingEnabled = true;
@@ -18,6 +20,7 @@ void main() async {
   var config = await loadStandaloneConfiguration(
     const LocalFileSystem(),
     onWarning: stderr.writeln,
+    envPrefix: configurationEnvPrefix,
   );
   var host = config['host']?.toString() ?? '127.0.0.1';
   var port = int.tryParse('${config['port']}') ?? 3000;
