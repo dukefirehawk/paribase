@@ -63,7 +63,14 @@ The Dart client of both APIs, built on `angel3_client`.
 
 - **API:** `Senangin` gives `auth` (`SenanginAuth`) and `database` (`SenanginDatabase`, `DatabaseReference`, `Query`).
 - **Streams** use server-sent events, or one shared WebSocket (`socket.dart`, the default in browsers), as `database.transport` says.
-- **Tests:** they start a server in the test process with `SenanginTestServer`, of `senangin_server`'s public `lib/testing.dart`, which is why `senangin_server` is a dev dependency. They do not import `senangin_server`'s `src/`.
+- **Tests:** `test/` holds unit tests, which need no server. The client does not depend on `senangin_server`: its tests against a server are in `senangin_integration_test`.
+
+### `senangin_integration_test`
+
+The tests of `senangin_client` against a server, in a package of their own so that the client does not depend on `senangin_server`. It has no `lib/`.
+
+- **Server:** `test/client_test.dart` starts one in the test process with `SenanginTestServer`, of `senangin_server`'s public `lib/testing.dart`. It does not import `senangin_server`'s `src/`.
+- **Faults:** `HttpProbe`, an HTTP client the tests give `Senangin`, counts token refreshes and makes requests fail as the network or a failing server does.
 
 ## Technology Stack & Requirements
 

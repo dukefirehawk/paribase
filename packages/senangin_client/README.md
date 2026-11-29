@@ -102,9 +102,10 @@ Keep admin keys out of client apps.
 
 ## Tests
 
-The tests start a Senangin server in the test process, with `senangin_server`'s `SenanginTestServer` (`package:senangin_server/testing.dart`), over RethinkDB on `RETHINKDB_HOST` (default `localhost`), and are skipped without one:
+The tests of this package need no server:
 
 ```bash
-podman run --rm -p 28015:28015 docker.io/library/rethinkdb:2.4
 dart test
 ```
+
+The tests of the client against a server are in `senangin_integration_test`, so that the client does not depend on `senangin_server`.

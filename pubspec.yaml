@@ -6,6 +6,7 @@ environment:
 
 workspace:
   - packages/senangin_client
+  - packages/senangin_integration_test
   - packages/senangin_server
 
 dev_dependencies:
