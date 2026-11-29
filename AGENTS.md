@@ -53,6 +53,7 @@ The Angel3 server.
   - **Tokens** (`tokens.dart`): ID tokens are RS256, signed by `angel3_oidc_server`'s `OpenIdSigningKey`; custom tokens are verified there too.
   - **Passwords** (`passwords.dart`): Argon2id, hashed in another isolate.
   - **Other files:** `email.dart` (SMTP or log), `providers.dart` (OpenID Connect and GitHub) and `config.dart`.
+- **`lib/testing.dart`**: `SenanginTestServer`, a server of both APIs on a local port for the tests of clients, with keys made for it, cheap password hashing and no rate limits.
 - **The starter services:** `lib/src/services/services.dart` serves `greetings` at `/api/greetings` and `/ws`. These are not covered by the rules or authentication.
 - **Views:** `views/` holds the Jael templates, including `auth/email.jael` and `auth/action.jael`.
 
@@ -62,7 +63,7 @@ The Dart client of both APIs, built on `angel3_client`.
 
 - **API:** `Senangin` gives `auth` (`SenanginAuth`) and `database` (`SenanginDatabase`, `DatabaseReference`, `Query`).
 - **Streams** use server-sent events, or one shared WebSocket (`socket.dart`, the default in browsers), as `database.transport` says.
-- **Tests:** they start a `senangin_server` in the test process, which is why it is a dev dependency.
+- **Tests:** they start a server in the test process with `SenanginTestServer`, of `senangin_server`'s public `lib/testing.dart`, which is why `senangin_server` is a dev dependency. They do not import `senangin_server`'s `src/`.
 
 ## Technology Stack & Requirements
 

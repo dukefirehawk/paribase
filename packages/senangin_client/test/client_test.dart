@@ -2,20 +2,16 @@ import 'dart:async';
 
 import 'package:async/async.dart';
 import 'package:senangin_client/senangin_client.dart';
-import 'package:senangin_server/src/auth/tokens.dart' show signCustomToken;
-import 'package:senangin_server/src/database/rules.dart';
+import 'package:senangin_server/testing.dart';
 import 'package:test/test.dart';
-
-import 'server.dart';
 
 const testDatabase = 'senangin_client_test';
 
 void main() async {
-  var (connection, r) = await connectToRethinkDb();
+  var available = await SenanginTestServer.isAvailable();
 
   group('senangin_client', () {
-    late final db = connection!;
-    late TestServer server;
+    late SenanginTestServer server;
     late List<Senangin> clients;
 
     Senangin client({
@@ -24,8 +20,8 @@ void main() async {
       Duration refreshMargin = const Duration(minutes: 5),
     }) {
       var senangin = Senangin.connect(
-        '${server.base}',
-        apiKey: apiKey,
+        '${server.baseUrl}',
+        apiKey: server.apiKey,
         adminKey: adminKey,
         sessionStorage: storage,
         refreshMargin: refreshMargin,
@@ -36,27 +32,17 @@ void main() async {
     }
 
     setUpAll(() async {
-      if ((await r.dbList().run(db) as List).contains(testDatabase)) {
-        await r.dbDrop(testDatabase).run(db);
-      }
-      await r.dbCreate(testDatabase).run(db);
-      server = await TestServer.start(db, r, testDatabase);
+      server = await SenanginTestServer.start(
+        database: testDatabase,
+        fresh: true,
+      );
     });
 
-    tearDownAll(() async {
-      await server.close();
-      await r.dbDrop(testDatabase).run(db);
-      db.close();
-    });
+    tearDownAll(() => server.close(dropDatabase: true));
 
     setUp(() async {
       clients = [];
-      await server.rules.save(RuleSet.authenticated);
-      for (var table in await r.db(testDatabase).tableList().run(db) as List) {
-        if (!(table as String).startsWith('_') || table.startsWith('_auth_')) {
-          await r.db(testDatabase).table(table).delete().run(db);
-        }
-      }
+      await server.reset();
     });
 
     tearDown(() async {
@@ -181,7 +167,7 @@ void main() async {
       test('signs in with a custom token', () async {
         var senangin = client();
         var user = await senangin.auth.signInWithCustomToken(
-          signCustomToken(iss: 'backend', secret: customSecret, uid: 'dave'),
+          server.customToken('dave'),
         );
         expect(user.uid, 'dave');
         await senangin.auth.delete();
@@ -302,8 +288,8 @@ void main() async {
           senangin.database.ref('x').get(),
           throwsA(isA<PermissionDeniedException>()),
         );
-        await server.rules.save(RuleSet.parse('{"rules": {}}'));
-        var admin = client(adminKey: adminKey);
+        await server.setRules('{"rules": {}}');
+        var admin = client(adminKey: server.adminKey);
         await admin.database.ref('x/y').set(1);
         expect(await admin.database.ref('x/y').get(), 1);
       });
@@ -342,7 +328,7 @@ void main() async {
       });
 
       test('a stream the rules do not allow fails', () async {
-        await server.rules.save(RuleSet.parse('{"rules": {}}'));
+        await server.setRules('{"rules": {}}');
         await expectLater(
           senangin.database.ref('secret').onValue.first,
           throwsA(isA<PermissionDeniedException>()),
@@ -354,7 +340,7 @@ void main() async {
           senangin.database.ref('rooms').onValue,
         );
         expect(await values.next, isNull);
-        await server.rules.save(RuleSet.parse('{"rules": {}}'));
+        await server.setRules('{"rules": {}}');
         await expectLater(
           values.next,
           throwsA(isA<PermissionDeniedException>()),
@@ -405,7 +391,7 @@ void main() async {
             senangin.database.ref('rooms').onValue,
           );
           expect(await values.next, isNull);
-          await server.rules.save(RuleSet.parse('{"rules": {}}'));
+          await server.setRules('{"rules": {}}');
           await expectLater(
             values.next,
             throwsA(isA<PermissionDeniedException>()),
@@ -433,15 +419,13 @@ void main() async {
     });
 
     test('streams over a WebSocket go on after their token expires, on one connection', () async {
-      var shortServer = await TestServer.start(
-        db,
-        r,
-        testDatabase,
+      var shortServer = await SenanginTestServer.start(
+        database: testDatabase,
         idTokenLifetime: const Duration(seconds: 3),
       );
       var senangin = Senangin.connect(
-        '${shortServer.base}',
-        apiKey: apiKey,
+        '${shortServer.baseUrl}',
+        apiKey: shortServer.apiKey,
         refreshMargin: const Duration(seconds: 1),
       )..database.transport = StreamTransport.webSocket;
       try {
@@ -451,7 +435,7 @@ void main() async {
         );
         expect(await values.next, isNull);
         await Future<void>.delayed(const Duration(seconds: 5));
-        var admin = client(adminKey: adminKey);
+        var admin = client(adminKey: server.adminKey);
         await admin.database.ref('notes/n1').set('Hello');
         expect(await values.next.timeout(const Duration(seconds: 10)), {
           'n1': 'Hello',
@@ -466,15 +450,13 @@ void main() async {
     });
 
     test('streams go on after their token expires', () async {
-      var shortServer = await TestServer.start(
-        db,
-        r,
-        testDatabase,
+      var shortServer = await SenanginTestServer.start(
+        database: testDatabase,
         idTokenLifetime: const Duration(seconds: 3),
       );
       var senangin = Senangin.connect(
-        '${shortServer.base}',
-        apiKey: apiKey,
+        '${shortServer.baseUrl}',
+        apiKey: shortServer.apiKey,
         refreshMargin: const Duration(milliseconds: 500),
       );
       try {
@@ -486,7 +468,7 @@ void main() async {
         // After the token expired, the server sent auth_revoked, and the
         // client reconnected with a new token.
         await Future<void>.delayed(const Duration(seconds: 4));
-        var admin = client(adminKey: adminKey);
+        var admin = client(adminKey: server.adminKey);
         await admin.database.ref('notes/n1').set('Hello');
         // The reconnection sends the whole value again; the change may be in
         // it or come after it.
@@ -501,5 +483,5 @@ void main() async {
         await shortServer.close();
       }
     });
-  }, skip: connection == null ? 'RethinkDB is not reachable' : false);
+  }, skip: available ? false : 'RethinkDB is not reachable');
 }

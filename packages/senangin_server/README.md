@@ -228,6 +228,23 @@ curl -X POST -H "Authorization: Bearer $ADMIN_KEY" \
 
 The keys in `config/keys/` are kept out of the repository. Serve the API over HTTPS: in production, it refuses requests that did not come over HTTPS.
 
+## Testing clients
+
+`package:senangin_server/testing.dart` starts a server for the tests of a client, with the Auth and database APIs over RethinkDB on a local port:
+
+```dart
+import 'package:senangin_server/testing.dart';
+
+var server = await SenanginTestServer.start(database: 'my_tests', fresh: true);
+// server.baseUrl, server.apiKey and server.adminKey, for the client.
+await server.setRules('{"rules": {".read": true, ".write": "auth != null"}}');
+var token = server.customToken('alice'); // for signInWithCustomToken
+await server.reset(); // between tests: deletes the data and users
+await server.close(dropDatabase: true);
+```
+
+`SenanginTestServer.isAvailable()` tells whether RethinkDB can be reached (on `RETHINKDB_HOST`, or `localhost`), to skip tests without it. The server makes its keys when it starts, and hashes passwords with cheap parameters and without rate limits, so it is for tests only.
+
 ## Resources
 
 Visit the [Developer Guide](https://angel3-docs.dukefirehawk.com/guides) for dozens of guides and resources, including video tutorials, to get up and running as quickly as possible with Angel3.

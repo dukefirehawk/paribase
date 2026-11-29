@@ -10,11 +10,7 @@ dependencies:
   http: ^1.6.0
   web_socket_channel: ^3.0.3
 dev_dependencies:
-  angel3_framework: ^10.0.0
-  angel3_oidc_server: ^10.0.1
   async: ^2.13.1
-  belatuk_rethinkdb: ^2.0.0
-  hashlib: ^2.4.4
   lints: ^6.0.0
   senangin_server: ^1.0.0
   test: ^1.31.0
