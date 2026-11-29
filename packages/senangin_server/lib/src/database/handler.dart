@@ -40,6 +40,10 @@ class DatabaseApi {
   /// The largest request body, in bytes.
   final int maxBodyBytes;
 
+  /// The origins whose pages may call the API from a browser, by CORS:
+  /// `auth.allowed_origins`, which the Auth API answers too.
+  final Set<String> allowedOrigins;
+
   /// How long a stream can be without events before a `keep-alive` event is
   /// sent.
   final Duration keepAliveInterval;
@@ -55,6 +59,7 @@ class DatabaseApi {
     this.store, {
     required this.security,
     this.maxBodyBytes = 16 * 1024 * 1024,
+    this.allowedOrigins = const {},
     this.keepAliveInterval = const Duration(seconds: 30),
     PushIdGenerator? pushIds,
     Logger? logger,
@@ -86,6 +91,12 @@ class DatabaseApi {
       return false;
     }
     if (!path.endsWith('.json')) return true;
+
+    if (_cors(req, res)) {
+      res.statusCode = 204;
+      await res.close();
+      return false;
+    }
 
     var query = req.uri?.queryParameters ?? const {};
     var pretty = false;
@@ -319,6 +330,9 @@ class DatabaseApi {
     raw
       ..statusCode = 200
       ..persistentConnection = false;
+    // The headers set so far, such as those of CORS, which the detached
+    // response does not send by itself.
+    res.headers.forEach(raw.headers.set);
     raw.headers
       ..contentType = ContentType('text', 'event-stream', charset: 'utf-8')
       ..chunkedTransferEncoding = false
@@ -464,6 +478,36 @@ class DatabaseApi {
   DatabaseStore get _store =>
       store ??
       (throw const DatabaseException(503, 'The database is not available.'));
+
+  /// Answers CORS for the origins of [allowedOrigins], and returns whether
+  /// the request is a preflight (`OPTIONS`), which the caller then answers
+  /// with a `204`.
+  ///
+  /// Tokens are sent in the `Authorization` header or the `auth` parameter,
+  /// not in cookies, so credentials are not allowed.
+  bool _cors(RequestContext req, ResponseContext res) {
+    var origin = req.headers?.value('origin');
+    if (origin != null) res.headers['vary'] = 'Origin';
+    var allowed = origin != null && allowedOrigins.contains(origin);
+    if (allowed) {
+      res.headers
+        ..['access-control-allow-origin'] = origin
+        // For conditional requests (`X-Firebase-ETag`, `if-match`).
+        ..['access-control-expose-headers'] = 'ETag';
+    }
+    if (req.method != 'OPTIONS') return false;
+    if (allowed) {
+      res.headers
+        ..['access-control-allow-methods'] =
+            'GET, PUT, POST, PATCH, DELETE, OPTIONS'
+        ..['access-control-max-age'] = '3600';
+      var requested = req.headers?.value('access-control-request-headers');
+      if (requested != null) {
+        res.headers['access-control-allow-headers'] = requested;
+      }
+    }
+    return true;
+  }
 
   /// The method of the request, which a `POST` can override with the
   /// `X-HTTP-Method-Override` header or the `x-http-method-override`

@@ -22,6 +22,104 @@ void main() async {
     apiTests(() async => MemoryStore(), clear: (_) async {});
   });
 
+  group('CORS', () {
+    const app = 'https://app.example.com';
+    late TestClient client;
+
+    setUp(() async {
+      client = await _client(MemoryStore(), allowedOrigins: {app});
+    });
+
+    tearDown(() => client.close());
+
+    Future<http.Response> preflight(String origin) async =>
+        http.Response.fromStream(
+          await client.send(
+            http.Request('OPTIONS', Uri.parse('/users/alice.json'))
+              ..headers.addAll({
+                'origin': origin,
+                'access-control-request-method': 'PUT',
+                'access-control-request-headers': 'authorization, if-match',
+              }),
+          ),
+        );
+
+    test('a preflight of an allowed origin is allowed', () async {
+      var response = await preflight(app);
+      expect(response, hasStatus(204));
+      expect(response.headers['access-control-allow-origin'], app);
+      expect(
+        response.headers['access-control-allow-methods'],
+        'GET, PUT, POST, PATCH, DELETE, OPTIONS',
+      );
+      expect(
+        response.headers['access-control-allow-headers'],
+        'authorization, if-match',
+      );
+      expect(response.headers['vary'], 'Origin');
+    });
+
+    test('a preflight of another origin is not allowed', () async {
+      var response = await preflight('https://evil.example.com');
+      expect(response, hasStatus(204));
+      expect(response.headers, isNot(contains('access-control-allow-origin')));
+      expect(response.headers, isNot(contains('access-control-allow-methods')));
+    });
+
+    test(
+      'responses to an allowed origin allow it, and expose the ETag',
+      () async {
+        var put = await client.put(
+          Uri.parse('/users/alice.json'),
+          body: '{"name":"Alice"}',
+          headers: {'origin': app},
+        );
+        expect(put, hasStatus(200));
+        expect(put.headers['access-control-allow-origin'], app);
+        expect(put.headers['access-control-expose-headers'], 'ETag');
+
+        var get = await client.get(
+          Uri.parse('/users/alice.json'),
+          headers: {'origin': app, 'x-firebase-etag': 'true'},
+        );
+        expect(get.headers['access-control-allow-origin'], app);
+        expect(get.headers, contains('etag'));
+      },
+    );
+
+    test('errors to an allowed origin allow it, so it can read them', () async {
+      var response = await client.get(
+        Uri.parse('/users.json?orderBy=name'),
+        headers: {'origin': app},
+      );
+      expect(response, hasStatus(400));
+      expect(response.headers['access-control-allow-origin'], app);
+    });
+
+    test('responses to other origins, or without one, have no CORS', () async {
+      var other = await client.get(
+        Uri.parse('/users.json'),
+        headers: {'origin': 'https://evil.example.com'},
+      );
+      expect(other, hasStatus(200));
+      expect(other.headers, isNot(contains('access-control-allow-origin')));
+      expect(other.headers['vary'], 'Origin');
+
+      var none = await client.get(Uri.parse('/users.json'));
+      expect(none.headers, isNot(contains('access-control-allow-origin')));
+      expect(none.headers, isNot(contains('vary')));
+    });
+
+    test('paths outside the database are left to the next handlers', () async {
+      var response = await client.get(
+        Uri.parse('/index.html'),
+        headers: {'origin': app},
+      );
+      expect(response.body, contains('not the database'));
+      expect(response.headers, isNot(contains('access-control-allow-origin')));
+    });
+  });
+
   Connection? connection;
   var r = RethinkDb();
   try {
@@ -193,12 +291,17 @@ void main() async {
   }, skip: connection == null ? 'RethinkDB is not reachable' : false);
 }
 
-Future<TestClient> _client(DatabaseStore? store, {int? maxBodyBytes}) async {
+Future<TestClient> _client(
+  DatabaseStore? store, {
+  int? maxBodyBytes,
+  Set<String> allowedOrigins = const {},
+}) async {
   var app = Angel();
   var api = DatabaseApi(
     store,
     security: DatabaseSecurity.allowAll(),
     maxBodyBytes: maxBodyBytes ?? 16 * 1024 * 1024,
+    allowedOrigins: allowedOrigins,
   );
   app.fallback(api.handleRequest);
   app.fallback((req, res) => 'not the database');

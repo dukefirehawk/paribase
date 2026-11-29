@@ -17,6 +17,17 @@ The server handles every request whose path ends in `.json` as a database reques
 
 The existing `/api/<table>` services and `/ws` remain available.
 
+### 1.2 Browsers (CORS)
+
+Pages of other origins can call the API from a browser when their origin is one of `auth.allowed_origins` in `config/`, the origins that the [Auth API](auth-spec.md#12-requests) answers too:
+
+- **Responses** to a request with an allowed `Origin`, including errors and [streams](#7-streaming), have `Access-Control-Allow-Origin: <origin>` and `Access-Control-Expose-Headers: ETag`, so that pages can read the [ETags](#5-conditional-requests).
+- **Preflights** (`OPTIONS` of a path ending in `.json`) are answered `204`. For an allowed origin, they allow `GET`, `PUT`, `POST`, `PATCH`, `DELETE` and `OPTIONS`, and the headers the preflight asks for, such as `Authorization` and `if-match`, for an hour (`Access-Control-Max-Age: 3600`).
+- **Other origins** get no CORS headers, so browsers refuse them. Every response to a request with an `Origin` has `Vary: Origin`.
+- **Credentials** are not allowed: tokens are sent in the `Authorization` header or the `auth` parameter, not in cookies.
+
+WebSockets are not subject to CORS, so `/.streams` ([7.2](#72-streams-over-a-websocket)) does not check the origin.
+
 ## 2. Data model
 
 ### 2.1 Paths
@@ -63,7 +74,7 @@ Senangin normalises written values the way Firebase does:
 ### 2.4 Tables
 
 - **Automatic creation:** a table is created on the first write under it when `database.auto_create_tables` is `true` in `config/`. The database is created first if it is missing. The setting is `true` in `development.yaml`, and `false` otherwise.
-- **Concurrent writes to a new table:** RethinkDB lets concurrent `tableCreate`s of one name make several tables of that name. Within one server process, the writes that find a table missing wait for a single creation. Several processes can still race, so in production, create the tables beforehand (`dart bin/migrate.dart up`) and keep automatic creation off.
+- **Concurrent writes to a new table:** RethinkDB lets concurrent `tableCreate`s of one name make several tables of that name. Within one server process, the writes that find a table missing wait for a single creation. Several processes can still race, so in production, create the tables beforehand and keep automatic creation off: `dart bin/migrate.dart up` creates those of `database.tables` in `config/`, as `[users, posts]`, which `SENANGIN__DATABASE__TABLES` overrides.
 - **Missing tables:** when the table (or the database) does not exist and creation is off, a write is a `404` and a read returns `null`.
 
 ## 3. Methods

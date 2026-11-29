@@ -95,6 +95,7 @@ Future<void> configureServer(Angel app) async {
       users: users,
     ),
     maxBodyBytes: config['max_body_bytes'] as int? ?? 16 * 1024 * 1024,
+    allowedOrigins: auth.allowedOrigins,
     logger: app.logger,
   );
   app.shutdownHooks.add((_) => api.sockets.close());

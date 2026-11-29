@@ -5,7 +5,7 @@ import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 import 'package:file/local.dart';
 import 'package:senangin_server/src/auth/store.dart';
 import 'package:senangin_server/src/config/plugins/rethinkdb.dart';
-import 'package:senangin_server/src/services/services.dart' show tables;
+import 'package:senangin_server/src/services/services.dart' show tablesToCreate;
 import 'package:senangin_server/src/config/config.dart'
     show configurationEnvPrefix;
 
@@ -15,7 +15,9 @@ import 'package:senangin_server/src/config/config.dart'
 ///     dart bin/migrate.dart up
 ///
 /// It only adds what is missing, so it can be run again, as after adding a
-/// table to `tables` in `lib/src/services/services.dart`.
+/// table to `tables` in `lib/src/services/services.dart`, or to
+/// `database.tables` in `config/` (`SENANGIN__DATABASE__TABLES=[users,
+/// posts]`), which needs no rebuild.
 void main(List<String> args) async {
   if (args.length != 1 || args.first != 'up') {
     stderr.writeln('Usage: dart bin/migrate.dart up');
@@ -28,6 +30,15 @@ void main(List<String> args) async {
     envPrefix: configurationEnvPrefix,
   );
   var database = databaseName(configuration);
+  // Checked before connecting, so that a mistake in it changes nothing.
+  List<String> tables;
+  try {
+    tables = tablesToCreate(configuration);
+  } on FormatException catch (e) {
+    stderr.writeln(e.message);
+    exitCode = 78; // EX_CONFIG
+    return;
+  }
   var r = RethinkDb();
   var connection = await connectToRethinkDb(configuration);
 

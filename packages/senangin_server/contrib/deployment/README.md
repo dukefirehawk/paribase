@@ -69,7 +69,7 @@ The image includes `config/`. Its values can be overridden without rebuilding th
 | `SENANGIN__AUTH__ENABLED` | `auth.enabled`: `true` turns the Auth API on |
 | `SENANGIN__AUTH__ISSUER` | `auth.issuer`: the public URL of the server |
 | `SENANGIN__AUTH__API_KEYS` | `auth.api_keys`, as a YAML list: `[key1, key2]` |
-| `SENANGIN__AUTH__ALLOWED_ORIGINS` | `auth.allowed_origins`, as a YAML list |
+| `SENANGIN__AUTH__ALLOWED_ORIGINS` | `auth.allowed_origins`, as a YAML list: the origins of web apps that may call the Auth API and the database API from a browser (CORS), as `[http://localhost:8080]` |
 | `SENANGIN__AUTH__SIGN_IN_METHODS` | `auth.sign_in_methods`, as a YAML list: `[password, email_link]` |
 | `SENANGIN__AUTH__EMAIL__FROM` | `auth.email.from`: the sender of the emails, as `"Senangin <no-reply@example.com>"` |
 | `SENANGIN__AUTH__EMAIL__TRANSPORT` | `auth.email.transport`: `smtp` sends the emails of password resets, email verification and email links |
@@ -78,6 +78,8 @@ The image includes `config/`. Its values can be overridden without rebuilding th
 | `SENANGIN__AUTH__EMAIL__SMTP__USERNAME` | `auth.email.smtp.username`; the password is `SENANGIN_AUTH_SMTP_PASSWORD`, of the secrets below |
 | `SENANGIN__DATABASE__ENABLED` | `database.enabled`: `true` turns the database API on |
 | `SENANGIN__DATABASE__DEFAULT_RULES` | `database.default_rules` |
+| `SENANGIN__DATABASE__AUTO_CREATE_TABLES` | `database.auto_create_tables`: `true` creates a table on the first write under it. Convenient for development; in production, list the tables in `SENANGIN__DATABASE__TABLES` and let `migrate` create them, as concurrent first writes from several servers can create duplicate tables |
+| `SENANGIN__DATABASE__TABLES` | `database.tables`: the tables for `migrate` to create, besides those of the services, as a YAML list: `[users, posts]`. Table names are up to 64 letters, digits and underscores, not starting with an underscore. To add one, add it and run `up -d` again: `migrate` creates only what is missing, and no rebuild is needed |
 
 A value is converted to the type of the one it overrides; one that cannot be, as `SENANGIN__AUTH__ENABLED=yes`, is reported in the log, and the value of `config/` is kept. To override another value, add its variable to `x-config-env` in `compose.yaml`, as `SENANGIN__AUTH__ID_TOKEN_LIFETIME_SECONDS:`.
 

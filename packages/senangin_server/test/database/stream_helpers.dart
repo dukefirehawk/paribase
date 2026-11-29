@@ -104,6 +104,7 @@ class Server {
     DatabaseStore? store, {
     Duration keepAliveInterval = const Duration(seconds: 30),
     DatabaseSecurity? security,
+    Set<String> allowedOrigins = const {},
   }) async {
     var app = Angel();
     app.fallback(
@@ -111,6 +112,7 @@ class Server {
         store,
         security: security ?? DatabaseSecurity.allowAll(),
         keepAliveInterval: keepAliveInterval,
+        allowedOrigins: allowedOrigins,
       ).handleRequest,
     );
     var http = AngelHttp(app);

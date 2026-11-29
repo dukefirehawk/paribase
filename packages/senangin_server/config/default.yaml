@@ -21,6 +21,10 @@ database:
   default_rules: authenticated
   # Create a table on the first write under it.
   auto_create_tables: true
+  # Tables for `dart bin/migrate.dart up` to create, besides those of the
+  # services, as [users, posts]: the tables of the database API, when
+  # `auto_create_tables` is off.
+  tables: []
   # The largest request body, in bytes.
   max_body_bytes: 16777216
 
@@ -33,7 +37,8 @@ auth:
   # The public URL of the server: the `iss` of ID tokens.
   issuer: http://localhost:3000
   api_keys: []
-  # Origins allowed by CORS, for the web SDK.
+  # Origins allowed by CORS, for web apps: of the Auth API and of the database
+  # API.
   allowed_origins: []
   # Files of private JSON Web Keys; the first one signs. Kept out of the
   # repository (config/keys/ is ignored). SENANGIN_AUTH_SIGNING_KEYS overrides.

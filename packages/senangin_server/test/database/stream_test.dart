@@ -60,6 +60,22 @@ void main() async {
       stream.close();
     });
 
+    test('a stream to an allowed origin allows it', () async {
+      const app = 'https://app.example.com';
+      var cors = await Server.start(MemoryStore(), allowedOrigins: {app});
+      var stream = await cors.watch('/users.json', headers: {'origin': app});
+      expect(stream.response.statusCode, 200);
+      expect(stream.response.headers.value('access-control-allow-origin'), app);
+      expect(stream.response.headers.value('vary'), 'Origin');
+      expect(
+        stream.response.headers.contentType?.mimeType,
+        'text/event-stream',
+      );
+      expect(await stream.nextPut(), {'path': '/', 'data': null});
+      stream.close();
+      await cors.close();
+    });
+
     test('a stream on nothing starts with null', () async {
       var stream = await server.watch('/users/alice.json');
       expect(await stream.nextPut(), {'path': '/', 'data': null});
