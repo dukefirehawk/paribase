@@ -1,0 +1,20 @@
+# The build context is the workspace's root (see
+# packages/senangin_server/Containerfile): send only what the build needs.
+**/.dart_tool
+**/.idea
+**/.vscode
+**/.metals
+.git
+.github
+**/.packages
+**/logs/
+**/build/
+**/node_modules/
+**/test/
+pubspec.lock
+docs/
+packages/senangin_server/contrib/
+.env*
+
+# Secrets.
+packages/senangin_server/config/keys/

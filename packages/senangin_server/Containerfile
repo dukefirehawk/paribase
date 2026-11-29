@@ -1,15 +1,26 @@
 # Builds a native executable of the server, then runs it in a minimal image.
-# Build and run it with Podman; see README.md.
+# Build and run it with Podman; see README.md. The server is a package of a
+# pub workspace, which resolves its dependencies at the workspace's root, so
+# build from there:
+#
+#   podman build -f packages/senangin_server/Containerfile -t senangin .
 
 # Compile with the Dart SDK.
 FROM docker.io/library/dart:stable AS build
 
-WORKDIR /app
-COPY pubspec.* ./
+WORKDIR /src
+# The pubspecs of the workspace and of all its packages, as pub resolves them
+# together: the dependencies are fetched again only when one changes. Add new
+# packages of the workspace here.
+COPY pubspec.yaml ./
+COPY packages/senangin/pubspec.yaml packages/senangin/
+COPY packages/senangin_integration_test/pubspec.yaml packages/senangin_integration_test/
+COPY packages/senangin_server/pubspec.yaml packages/senangin_server/
 RUN dart pub get
 
 COPY . .
 RUN dart pub get --offline
+WORKDIR /src/packages/senangin_server
 # The generated sources are part of the project; to rebuild them here instead:
 # RUN dart run build_runner build --delete-conflicting-outputs
 RUN dart compile exe bin/prod.dart -o bin/server
@@ -18,12 +29,13 @@ RUN dart compile exe bin/migrate.dart -o bin/migrate
 # Run with only what the server needs: the Dart runtime's libraries, the
 # executable, and the files it reads.
 FROM scratch
+ARG SERVER=/src/packages/senangin_server
 COPY --from=build /runtime/ /
-COPY --from=build /app/bin/server /app/bin/server
-COPY --from=build /app/bin/migrate /app/bin/migrate
-COPY --from=build /app/config /app/config
-COPY --from=build /app/views /app/views
-COPY --from=build /app/web /app/web
+COPY --from=build ${SERVER}/bin/server /app/bin/server
+COPY --from=build ${SERVER}/bin/migrate /app/bin/migrate
+COPY --from=build ${SERVER}/config /app/config
+COPY --from=build ${SERVER}/views /app/views
+COPY --from=build ${SERVER}/web /app/web
 
 WORKDIR /app
 ENV ANGEL_ENV=production

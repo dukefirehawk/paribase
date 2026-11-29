@@ -57,10 +57,11 @@ Before deploying, generate the secrets of the Auth API with `dart bin/keys.dart`
 
     Run either from the project directory, as the server reads `config/`, `views/` and `web/` from there; to deploy the executable, copy those directories with it. Set `ANGEL_ENV=production` to use the production configuration.
 
-2. Or run it with [Podman](https://podman.io/). The `Containerfile` builds the native executable, and runs it in a minimal image:
+2. Or run it with [Podman](https://podman.io/). The `Containerfile` builds the native executable, and runs it in a minimal image. Build it from the root of the repository, as the server is a package of its pub workspace, whose dependencies pub resolves there:
 
     ```bash
-    podman build -t senangin .
+    # From the root of the repository
+    podman build -f packages/senangin_server/Containerfile -t senangin .
     podman run --rm -p 3000:3000 senangin
     ```
 
