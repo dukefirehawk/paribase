@@ -6,27 +6,40 @@
 # Then open http://localhost:3000. See README.md in this folder.
 name: senangin
 
-# The password of RethinkDB's `admin` user. Set it in the environment, or in a
-# `.env` file next to this one, to use another.
+# The connection to RethinkDB, of `rethinkdb` in `config/`, for `migrate` and
+# `server`: the `rethinkdb` service unless SENANGIN__RETHINKDB__HOST names
+# another. The others are passed on only when they are set.
 x-database-env: &database-env
-  RETHINKDB_USERNAME: admin
-  RETHINKDB_PASSWORD: ${DB_PASSWORD:-App1970#}
+  SENANGIN__RETHINKDB__HOST: ${SENANGIN__RETHINKDB__HOST:-rethinkdb}
+  SENANGIN__RETHINKDB__PORT: ${SENANGIN__RETHINKDB__PORT:-28015}
+  SENANGIN__RETHINKDB__DATABASE_NAME: ${SENANGIN__RETHINKDB__DATABASE_NAME:-appdb}
+  SENANGIN__RETHINKDB__USERNAME: ${SENANGIN__RETHINKDB__USERNAME:-admin}
+  SENANGIN__RETHINKDB__PASSWORD: ${SENANGIN__RETHINKDB__PASSWORD:-App1970#}
+
 
 # Overrides of the values of `config/`, passed on from the environment or the
 # `.env` file only when they are set there: `SENANGIN__<key>__<key>…`, with two
 # underscores between the keys, as `SENANGIN__AUTH__ENABLED=true` for
 # `auth.enabled`. Values are converted to the type of the one they override,
 # and lists are in YAML (`[a, b]`). Add other keys of `config/` the same way.
-# Both `migrate` and `server` read them, so that they agree on the database.
+# Both `migrate` and `server` read them, so that they agree.
 x-config-env: &config-env
-  SENANGIN__RETHINKDB__DATABASE_NAME:
-  SENANGIN__DATABASE__ENABLED:
-  SENANGIN__DATABASE__DEFAULT_RULES:
-  SENANGIN__AUTH__ENABLED:
-  SENANGIN__AUTH__ISSUER:
-  SENANGIN__AUTH__API_KEYS:
-  SENANGIN__AUTH__ALLOWED_ORIGINS:
-  SENANGIN__AUTH__SIGN_IN_METHODS:
+  SENANGIN__DATABASE__ENABLED: ${SENANGIN__DATABASE__ENABLED:-true}
+  SENANGIN__DATABASE__DEFAULT_RULES: ${SENANGIN__DATABASE__DEFAULT_RULES:-public}
+  SENANGIN__AUTH__ENABLED: ${SENANGIN__AUTH__ENABLED:-false}
+  SENANGIN__AUTH__ISSUER: ${SENANGIN__AUTH__ISSUER:-http://localhost:3000}
+  SENANGIN__AUTH__API_KEYS: ${SENANGIN__AUTH__API_KEYS:-[]}
+  #SENANGIN__AUTH__ADMIN_KEYS: ${SENANGIN__AUTH__ADMIN_KEYS:-[]}
+  #SENANGIN__AUTH__SIGNING_KEYS: ${SENANGIN__AUTH__SIGNING_KEYS:-[]}
+  SENANGIN__AUTH__ALLOWED_ORIGINS: ${SENANGIN__AUTH__ALLOWED_ORIGINS:-[]}
+  SENANGIN__AUTH__SIGN_IN_METHODS: ${SENANGIN__AUTH__SIGN_IN_METHODS:-[]}
+  SENANGIN__AUTH__EMAIL__FROM: ${SENANGIN__AUTH__EMAIL__FROM:-No Reply<no-reply@example.com>}
+  SENANGIN__AUTH__EMAIL__SMTP__HOST: ${SENANGIN__AUTH__EMAIL__SMTP__HOST:-localhost}
+  SENANGIN__AUTH__EMAIL__SMTP__PORT: ${SENANGIN__AUTH__EMAIL__SMTP__PORT:-587}
+  SENANGIN__AUTH__EMAIL__SMTP__USERNAME: ${SENANGIN__AUTH__EMAIL__SMTP__USERNAME:-localhost}
+  SENANGIN__AUTH__EMAIL__SMTP__PASSWORD: ${SENANGIN__AUTH__EMAIL__SMTP__PASSWORD:-App1970#}
+  SENANGIN__AUTH__EMAIL__SMTP__ALLOW_INSECURE: ${SENANGIN__AUTH__EMAIL__SMTP__ALLOW_INSECURE:-false}
+  SENANGIN__AUTH__EMAIL__SMTP__SSL: ${SENANGIN__AUTH__EMAIL__SMTP__SSL:-false}
 
 services:
   rethinkdb:
@@ -38,7 +51,7 @@ services:
       - --bind
       - all
       - --initial-password
-      - ${DB_PASSWORD:-App1970#}
+      - ${SENANGIN__RETHINKDB__PASSWORD:-App1970#}
     volumes:
       - rethinkdb-data:/data
     # RethinkDB's web UI answers once the server is up.
@@ -48,8 +61,8 @@ services:
       timeout: 5s
       retries: 12
     # To open the web UI at http://localhost:8080, publish it:
-    # ports:
-    #   - "127.0.0.1:8080:8080"
+    ports:
+      - "127.0.0.1:8080:8080"
     restart: unless-stopped
 
   # Creates the database and the tables with `bin/migrate up`, then exits. It
@@ -67,7 +80,6 @@ services:
     environment:
       <<: [*database-env, *config-env]
       ANGEL_ENV: production
-      RETHINKDB_HOST: rethinkdb
     depends_on:
       rethinkdb:
         condition: service_healthy
@@ -84,7 +96,6 @@ services:
     environment:
       <<: [*database-env, *config-env]
       ANGEL_ENV: production
-      RETHINKDB_HOST: rethinkdb
       # The secrets of the Auth API, passed on from the environment or the
       # `.env` file only when they are set there: set but empty, one would
       # override `config/` with nothing. Comma-separated lists of the files
@@ -92,12 +103,6 @@ services:
       # admin keys.
       SENANGIN_AUTH_SIGNING_KEYS:
       SENANGIN_AUTH_ADMIN_KEYS:
-      SENANGIN_AUTH_SMTP_PASSWORD:
-      # The client secrets of the identity providers of `auth.providers`,
-      # for sign-ins by redirect: add one for each `oidc.<name>`, as
-      # SENANGIN_AUTH_OIDC_<NAME>_CLIENT_SECRET.
-      SENANGIN_AUTH_GOOGLE_COM_CLIENT_SECRET:
-      SENANGIN_AUTH_GITHUB_COM_CLIENT_SECRET:
     volumes:
       # The signing keys, which the image leaves out: those of `bin/keys.dart`,
       # in the server's `config/keys/` (ignored by git), or of another folder.

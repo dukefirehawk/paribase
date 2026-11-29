@@ -39,18 +39,30 @@ Set these in the environment, or in a `.env` file in this folder:
 
 | Variable | Default | |
 | --- | --- | --- |
-| `DB_PASSWORD` | `App1970#` | The password of RethinkDB's `admin` user |
+| `SENANGIN__RETHINKDB__PASSWORD`, or `DB_PASSWORD` | `App1970#` | The password of RethinkDB's `admin` user |
 | `APP_PORT` | `3000` | The host port of the server |
 
 `rethinkdb` sets the password on its first start only. To change it afterwards, delete the data with `down -v`, or change it in the database.
 
-The server and the migrations read the `rethinkdb` section of `config/`, except for its `host`, `username` and `password`, which `compose.yaml` overrides with the `RETHINKDB_HOST`, `RETHINKDB_USERNAME` and `RETHINKDB_PASSWORD` environment variables. In a container, `localhost` is the container itself, so `RETHINKDB_HOST` is `rethinkdb`.
+The server and the migrations connect to RethinkDB with the `rethinkdb` section of `config/`, which these variables override:
+
+| Variable | Default | Overrides |
+| --- | --- | --- |
+| `SENANGIN__RETHINKDB__HOST` | `rethinkdb` | `rethinkdb.host`. In a container, `localhost` is the container itself, so the default is the `rethinkdb` service |
+| `SENANGIN__RETHINKDB__PORT` | `28015`, of `config/` | `rethinkdb.port` |
+| `SENANGIN__RETHINKDB__DATABASE_NAME` | `appdb`, of `config/` | `rethinkdb.database_name` |
+| `SENANGIN__RETHINKDB__USERNAME` | `admin`, of `config/` | `rethinkdb.username` |
+| `SENANGIN__RETHINKDB__PASSWORD` | `DB_PASSWORD`, or `App1970#` | `rethinkdb.password`; it also sets the password of the `rethinkdb` service |
+
+With another host, the `rethinkdb` service still starts, but nothing uses it.
+
+The server also reads `RETHINKDB_HOST`, `RETHINKDB_USERNAME` and `RETHINKDB_PASSWORD`, which take precedence over `config/` and so over these. `compose.yaml` does not pass them on.
 
 RethinkDB's web UI is not published. To open it at <http://localhost:8080>, uncomment `ports` of `rethinkdb` in `compose.yaml`.
 
 ### Overriding `config/`
 
-The image includes `config/`. Its values can be overridden without rebuilding the image, by environment variables named `SENANGIN__` and the keys, with two underscores between them. `migrate` and `server` pass on these from the environment, or the `.env` file, only when they are set there:
+The image includes `config/`. Its values can be overridden without rebuilding the image, by environment variables named `SENANGIN__` and the keys, with two underscores between them. `migrate` and `server` pass on these from the environment, or the `.env` file, only when they are set there, besides those of RethinkDB above:
 
 | Variable | Overrides |
 | --- | --- |
@@ -59,9 +71,13 @@ The image includes `config/`. Its values can be overridden without rebuilding th
 | `SENANGIN__AUTH__API_KEYS` | `auth.api_keys`, as a YAML list: `[key1, key2]` |
 | `SENANGIN__AUTH__ALLOWED_ORIGINS` | `auth.allowed_origins`, as a YAML list |
 | `SENANGIN__AUTH__SIGN_IN_METHODS` | `auth.sign_in_methods`, as a YAML list: `[password, email_link]` |
+| `SENANGIN__AUTH__EMAIL__FROM` | `auth.email.from`: the sender of the emails, as `"Senangin <no-reply@example.com>"` |
+| `SENANGIN__AUTH__EMAIL__TRANSPORT` | `auth.email.transport`: `smtp` sends the emails of password resets, email verification and email links |
+| `SENANGIN__AUTH__EMAIL__SMTP__HOST` | `auth.email.smtp.host` |
+| `SENANGIN__AUTH__EMAIL__SMTP__PORT` | `auth.email.smtp.port` |
+| `SENANGIN__AUTH__EMAIL__SMTP__USERNAME` | `auth.email.smtp.username`; the password is `SENANGIN_AUTH_SMTP_PASSWORD`, of the secrets below |
 | `SENANGIN__DATABASE__ENABLED` | `database.enabled`: `true` turns the database API on |
 | `SENANGIN__DATABASE__DEFAULT_RULES` | `database.default_rules` |
-| `SENANGIN__RETHINKDB__DATABASE_NAME` | `rethinkdb.database_name` |
 
 A value is converted to the type of the one it overrides; one that cannot be, as `SENANGIN__AUTH__ENABLED=yes`, is reported in the log, and the value of `config/` is kept. To override another value, add its variable to `x-config-env` in `compose.yaml`, as `SENANGIN__AUTH__ID_TOKEN_LIFETIME_SECONDS:`.
 

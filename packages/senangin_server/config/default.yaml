@@ -15,12 +15,12 @@ rethinkdb:
 # /.settings/rules.json, with the ID tokens of the Auth API (the `auth`
 # section's signing keys) and its admin keys.
 database:
-  enabled: false
+  enabled: true
   # The rules until some are set: `authenticated` (reads and writes by
   # signed-in users) or `public` (everyone, for development only).
   default_rules: authenticated
   # Create a table on the first write under it.
-  auto_create_tables: false
+  auto_create_tables: true
   # The largest request body, in bytes.
   max_body_bytes: 16777216
 
@@ -79,7 +79,7 @@ auth:
     # The page that links lead to. Default: <issuer>/auth/action, which the
     # server serves.
     # action_url: https://app.example.com/auth/action
-    from: "Senangin <no-reply@example.com>"
+    from: "No Reply<no-reply@example.com>"
     code_lifetime_minutes: 60
     smtp:
       host: localhost
