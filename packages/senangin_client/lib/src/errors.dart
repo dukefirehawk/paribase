@@ -6,6 +6,11 @@ class SenanginException implements Exception {
 
   const SenanginException(this.statusCode, this.message);
 
+  /// Whether the request may succeed if made again later: the server failed
+  /// (5xx), as a proxy in front of it does while it restarts, or asked for
+  /// fewer requests (429).
+  bool get isTransient => statusCode >= 500 || statusCode == 429;
+
   @override
   String toString() => '$runtimeType($statusCode): $message';
 }

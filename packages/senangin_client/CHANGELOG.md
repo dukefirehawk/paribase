@@ -10,3 +10,4 @@
 * **Database:** References with `get`, `set`, `update`, `push` and `remove`, queries, `shallow`, server values, conditional writes with ETags, and transactions.
 * **Database:** `onValue` and `onEvent` streams, which reconnect when their connection fails or their token expires, and fail when the rules stop allowing them.
 * **Database:** Streams can follow the server over one WebSocket (`StreamTransport.webSocket`), the default in browsers, which then support streams. Refreshed tokens are sent without reconnecting, and lost connections are made again.
+* **Errors:** `SenanginException.isTransient` tells whether a request may succeed if made again later: the server failed (5xx), or asked for fewer requests (429).

@@ -318,6 +318,9 @@ class DatabaseReference extends Query {
     StreamSubscription<String>? lines;
     var cancelled = false;
     var failures = 0;
+    // Whether a token the server refused was replaced by a new one, since
+    // the last event: it is done once.
+    var tokenRetried = false;
     var refreshToken = false;
     // Declared first, as connect and reconnect call each other.
     late Future<void> Function() reconnect;
@@ -334,12 +337,14 @@ class DatabaseReference extends Query {
         refreshToken = false;
         response = await _database._senangin.send(request);
       } catch (e) {
-        if (e is AuthException) {
-          // The session is over: the stream cannot go on.
+        if (e is SenanginException && !e.isTransient) {
+          // No token can be had, as the session is over: the stream cannot
+          // go on.
           controller.addError(e);
           await controller.close();
           return;
         }
+        // The network or the server failed: again later.
         return reconnect();
       }
       if (cancelled) {
@@ -356,7 +361,8 @@ class DatabaseReference extends Query {
         }
         if (response.statusCode == 401 && message != 'Permission denied') {
           // The token expired or was revoked: once with a new one.
-          if (failures++ == 0) {
+          if (!tokenRetried) {
+            tokenRetried = true;
             refreshToken = true;
             return connect();
           }
@@ -389,6 +395,7 @@ class DatabaseReference extends Query {
                 switch (name) {
                   case 'put' || 'patch':
                     failures = 0;
+                    tokenRetried = false;
                     payload as Map;
                     controller.add(
                       DatabaseEvent(

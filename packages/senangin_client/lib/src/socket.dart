@@ -26,6 +26,10 @@ class _StreamSocket {
   var _next = 0;
 
   WebSocketChannel? _channel;
+
+  /// Whether [_channel] is open and its credential was sent, so that
+  /// subscriptions can be sent: until then, [_connect] sends them.
+  var _ready = false;
   StreamSubscription<Object?>? _messages;
   StreamSubscription<SenanginUser?>? _userChanges;
   Timer? _idle, _refresh, _retry;
@@ -47,7 +51,7 @@ class _StreamSocket {
     _idle?.cancel();
     if (_channel == null) {
       _connect();
-    } else {
+    } else if (_ready) {
       _send({'type': 'subscribe', 'id': id, 'path': path});
     }
     return id;
@@ -55,7 +59,7 @@ class _StreamSocket {
 
   void unsubscribe(String id) {
     if (_streams.remove(id) == null) return;
-    _send({'type': 'unsubscribe', 'id': id});
+    if (_ready) _send({'type': 'unsubscribe', 'id': id});
     if (_streams.isEmpty) {
       _idle?.cancel();
       _idle = Timer(_database.socketIdleTimeout, _close);
@@ -94,25 +98,40 @@ class _StreamSocket {
       onError: (Object _) => _lost(),
     );
     _userChanges ??= _senangin.auth.userChanges.listen((_) => _authenticate());
-    await _authenticate();
+    if (!await _authenticate() || _channel != channel) return;
+    // The server handles messages in order: these come after the credential.
+    _ready = true;
     for (var MapEntry(key: id, value: stream) in _streams.entries) {
       _send({'type': 'subscribe', 'id': id, 'path': stream.path});
     }
   }
 
   /// Sends the token of the signed-in user, or the admin key, and plans the
-  /// next one before the token expires.
-  Future<void> _authenticate({bool forceRefresh = false}) async {
+  /// next one before the token expires. Returns whether it was sent.
+  ///
+  /// It never throws, as it is called from timers and listeners.
+  Future<bool> _authenticate({bool forceRefresh = false}) async {
     _refresh?.cancel();
+    var channel = _channel;
+    // Without a connection, the next one sends a token when it opens.
+    if (channel == null) return false;
     String? token;
     try {
       token =
           _senangin.adminKey ??
           await _senangin.auth.getIdToken(forceRefresh: forceRefresh);
-    } on SenanginException catch (e) {
-      // The session is over: no stream can go on as its user.
-      return _failAll(e);
+    } catch (e) {
+      if (e is SenanginException && !e.isTransient) {
+        // The session is over: no stream can go on as its user.
+        _failAll(e);
+        return false;
+      }
+      // No token could be had, as the network or the server failed: connect
+      // again later, which tries again.
+      if (_channel == channel) _drop();
+      return false;
     }
+    if (_channel != channel) return false;
     _send({'type': 'auth', 'token': token});
     var session = _senangin.auth.session;
     if (_senangin.adminKey == null && session != null) {
@@ -122,6 +141,7 @@ class _StreamSocket {
         _authenticate();
       });
     }
+    return true;
   }
 
   void _receive(Object? message) {
@@ -189,8 +209,16 @@ class _StreamSocket {
     _messages?.cancel();
     _messages = null;
     _channel = null;
+    _ready = false;
     _refresh?.cancel();
     _reconnect();
+  }
+
+  /// Closes the connection, and makes it again after a while.
+  void _drop() {
+    var channel = _channel;
+    _lost();
+    if (channel != null) unawaited(channel.sink.close(1000));
   }
 
   void _reconnect() {
@@ -211,14 +239,17 @@ class _StreamSocket {
     _retry?.cancel();
     unawaited(_messages?.cancel());
     _messages = null;
+    // Without a connection, changes of the user need no new token.
+    unawaited(_userChanges?.cancel());
+    _userChanges = null;
     var channel = _channel;
     _channel = null;
+    _ready = false;
     if (channel != null) unawaited(channel.sink.close(1000));
   }
 
   Future<void> dispose() async {
     _disposed = true;
     _close();
-    await _userChanges?.cancel();
   }
 }

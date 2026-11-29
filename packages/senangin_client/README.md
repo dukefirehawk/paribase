@@ -49,6 +49,7 @@ await senangin.database.ref('counters/visits').set(ServerValue.increment(1));
 ```
 
 **Errors:**
+
 - `PermissionDeniedException`: the rules did not allow the request.
 - `PreconditionFailedException`: a conditional write found the value changed.
 - `DatabaseException`: any other error.
@@ -73,10 +74,12 @@ var subscription = senangin.database.ref('rooms').onValue.listen(
 ```
 
 `onValue` sends the value, then the value after each change, whoever made it. `onEvent` sends the server's `put` and `patch` events themselves.
+
 - **Reconnecting:** a stream reconnects when its connection fails, waiting up to `database.maxReconnectDelay`. When its ID token expires, it reconnects with a new one.
 - **Ending:** it fails with a `PermissionDeniedException` when the rules do not allow it, or stop allowing it.
 
 **Transports.** Streams follow the server in one of two ways, chosen by `database.transport`:
+
 - **`StreamTransport.serverSentEvents`** (the default on the Dart VM and in Flutter): a server-sent events response per stream.
 - **`StreamTransport.webSocket`** (the default in browsers, where HTTP clients buffer responses): one WebSocket to `/.streams` carries every stream.
   - **Fewer connections:** it gets around browsers' limit of about six HTTP/1.1 connections per site.

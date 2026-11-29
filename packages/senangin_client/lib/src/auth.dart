@@ -142,7 +142,9 @@ class SenanginAuth {
 
   Session? _session;
   SenanginUser? _user;
-  Future<String>? _refreshing;
+
+  /// The refresh under way, of [Session], shared by the calls that need it.
+  ({Session session, Future<void> done})? _refreshing;
   final _changes = StreamController<SenanginUser?>.broadcast();
 
   SenanginAuth(
@@ -162,15 +164,24 @@ class SenanginAuth {
 
   /// Signs the user of the stored session back in, and returns it, or `null`
   /// if there is none, or if it was revoked.
+  ///
+  /// If the server cannot be reached, or fails, it throws, and keeps the
+  /// stored session, so that it can be tried again.
   Future<SenanginUser?> restore() async {
     var stored = await _storage.load();
     if (stored == null) return null;
+    var session = Session.fromJson(jsonDecode(stored) as Map);
     try {
-      _session = Session.fromJson(jsonDecode(stored) as Map);
+      _session = session;
       return await reload();
-    } on AuthException {
-      await signOut();
-      return null;
+    } catch (e) {
+      if (e is AuthException && !e.isTransient) {
+        await signOut();
+        return null;
+      }
+      // Not signed in until the user is read.
+      if (identical(_session, session)) _session = null;
+      rethrow;
     }
   }
 
@@ -271,7 +282,7 @@ class SenanginAuth {
     _session = null;
     _user = null;
     await _storage.save(null);
-    _changes.add(null);
+    _emit(null);
   }
 
   // ---------------------------------------------------------- Email codes
@@ -397,15 +408,25 @@ class SenanginAuth {
     if (!forceRefresh && session.expiresAt.isAfter(soon)) {
       return session.idToken;
     }
-    return _refreshing ??= _refresh(session).whenComplete(() {
-      _refreshing = null;
-    });
+    var refreshing = _refreshing;
+    if (refreshing == null || !identical(refreshing.session, session)) {
+      late Future<void> done;
+      done = _refresh(session).whenComplete(() {
+        if (identical(_refreshing?.done, done)) _refreshing = null;
+      });
+      refreshing = _refreshing = (session: session, done: done);
+    }
+    await refreshing.done;
+    // The user may have signed out, or another signed in, meanwhile.
+    return _session?.idToken;
   }
 
   Future<String> _requireIdToken() async =>
       await getIdToken() ?? (throw AuthException(400, 'MISSING_ID_TOKEN'));
 
-  Future<String> _refresh(Session session) async {
+  /// Refreshes [session], if it is still the current one when the server
+  /// answers.
+  Future<void> _refresh(Session session) async {
     var response = await _senangin.send(
       http.Request(
           'POST',
@@ -419,6 +440,8 @@ class SenanginAuth {
         },
     );
     var body = await _decode(response);
+    // Signed out, or in as another user, meanwhile: the answer is stale.
+    if (!identical(_session, session)) return;
     if (response.statusCode != 200) {
       var error = _error(response.statusCode, body);
       // A session that the server revoked is over.
@@ -441,7 +464,6 @@ class SenanginAuth {
     );
     _session = refreshed;
     await _save();
-    return refreshed.idToken;
   }
 
   // ------------------------------------------------------------- Helpers
@@ -463,8 +485,13 @@ class SenanginAuth {
   Future<SenanginUser> _setUser(SenanginUser user) async {
     _user = user;
     await _save();
-    _changes.add(user);
+    _emit(user);
     return user;
+  }
+
+  /// Tells [userChanges] of [user], unless the client was closed.
+  void _emit(SenanginUser? user) {
+    if (!_changes.isClosed) _changes.add(user);
   }
 
   Future<void> _save() async {
