@@ -25,7 +25,7 @@ void main() async {
   // Watch the config/ and lib/ directories for changes, and hot-reload the
   // server.
   var hot = HotReloader(() async {
-    var logger = Logger.detached('Starter App')
+    var logger = Logger.detached('Senangin')
       ..level = Level.ALL
       ..onRecord.listen(prettyLog);
     var app = Angel(logger: logger);
@@ -35,6 +35,6 @@ void main() async {
 
   var server = await hot.startServer(host, port);
   print(
-    '[Starter App] server listening at http://${server.address.address}:${server.port}',
+    '[Senangin] server listening at http://${server.address.address}:${server.port}',
   );
 }

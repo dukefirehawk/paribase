@@ -1,4 +1,4 @@
-// Configuration for this StarterApp instance.
+// Configuration of the Senangin server.
 
 import 'package:angel3_configuration/angel3_configuration.dart';
 import 'package:angel3_framework/angel3_framework.dart';

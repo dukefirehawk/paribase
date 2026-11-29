@@ -2,33 +2,131 @@
 
 ## Project Overview
 
-**Senangin** is a self-hosted, real-time storage server powered by RethinkDB, with a Firebase-compatible REST API. It is built on the [Angel3](https://github.com/dukefirehawk/angel) framework.
+**Senangin** is a self-hosted, real-time storage server powered by RethinkDB. It has two Firebase-compatible APIs, built on the [Angel3](https://github.com/dukefirehawk/angel) framework:
+
+- a Realtime Database–compatible JSON database API;
+- an Auth-compatible sign-in API, whose ID tokens the database's rules check.
 
 ## Repository Structure
 
 This repository is a **monorepo** organised as a [Dart pub workspace](https://dart.dev/tools/pub/workspaces) and managed with [Melos](https://pub.dev/packages/melos).
 
-- **Packages**: Located in the `packages/` directory. None are published (`publish_to: none`).
-  - `senangin_server`: The Angel3 server. It serves RethinkDB tables as REST services through `angel3_rethinkdb`, and tells WebSocket clients (`/ws`) of every change through the tables' changefeeds. Entry points are in `bin/` (`dev.dart` with hot reload, `prod.dart`, and `migrate.dart`, which creates the database and the tables listed in `lib/src/services/services.dart`). Configuration is in `config/` (`default.yaml`, `development.yaml`, `production.yaml`), selected by `ANGEL_ENV`. Container files are `Containerfile` and `contrib/deployment/`. `lib/src/database/` serves the Firebase Realtime Database REST API of `docs/api-spec.md` at paths ending in `.json` (`DatabaseApi` handles the requests, `RethinkStore` maps the JSON tree onto tables and documents, `DatabaseSecurity` authenticates requests and checks them against the rules of `rules.dart`). Tests of the other parts of the API use `DatabaseSecurity.allowAll()`.
-  - `senangin_client`: The Dart client of the server's Auth and database APIs, built on `angel3_client`: `Senangin` gives `auth` (`SenanginAuth`) and `database` (`SenanginDatabase`, `DatabaseReference`). Its tests start a server in the test process, so `senangin_server` is one of its dev dependencies.
-- **API specification**: `docs/api-spec.md` specifies the Firebase Realtime Database–compatible REST API the server is being built to serve. Keep it in step with the implementation. `docs/auth-spec.md` specifies the Firebase Auth–compatible API (Identity Toolkit and Secure Token) that issues the ID tokens the database API's rules check; its phase A is implemented in `lib/src/auth/` (`AuthApi` handles the requests, `AuthStore` keeps the users in `_auth_*` tables).
-- **Workspace**: The root `pubspec.yaml` lists every package under `workspace:`, and each package declares `resolution: workspace`, so a single `dart pub get` at the root resolves all packages together into one `pubspec.lock`. New packages must be added to `workspace:` in the root `pubspec.yaml`. Melos is configured under the `melos:` key of the same file; there is no `melos.yaml`.
+- **Workspace**: the root `pubspec.yaml` lists every package under `workspace:`, and each package declares `resolution: workspace`.
+  - **Resolving:** a single `dart pub get` at the root resolves all packages together into one `pubspec.lock`.
+  - **New packages** must be added to `workspace:`.
+  - **Melos** is configured under the `melos:` key of the same file; there is no `melos.yaml`.
+- **Specifications** (`docs/`): the reference for both APIs. Keep them in step with the implementation, and say there where Senangin differs from Firebase.
+  - `api-spec.md` specifies the database API. All its phases (1–6b) are implemented.
+  - `auth-spec.md` specifies the Auth API. All its phases (A–E) are implemented.
+- **Packages** (`packages/`): none are published (`publish_to: none`).
+
+### `senangin_server`
+
+The Angel3 server.
+
+- **Entry points** (`bin/`):
+  - `dev.dart` (hot reload) and `prod.dart`;
+  - `migrate.dart up`: creates the database and its tables, those of the services, `_rules`, and the `_auth_*` tables with their indexes;
+  - `keys.dart`: generates an Auth signing key into `config/keys/` (git-ignored), and prints an API key and an admin key;
+  - `token.dart`: mints a custom token, for development.
+- **Configuration** (`config/`): `default.yaml`, `development.yaml`, `production.yaml`, selected by `ANGEL_ENV`.
+- `lib/senangin_server.dart` configures, in order: configuration and plugins, the starter services, **auth**, **database**, then the routes and static files. Auth and database must come before the static files, which would otherwise answer their paths.
+- **`lib/src/database/`**: the database API, at every path ending in `.json`.
+  - **Requests** (`handler.dart`): `DatabaseApi` handles them, streams included.
+  - **Storage** (`store.dart`): `RethinkStore` maps the JSON tree onto RethinkDB. A table per top-level key, and a document `{id, value}` per child.
+  - **Writes of a document** go through `_updateDocument`'s loop:
+    1. read the document;
+    2. transform it in Dart;
+    3. write it with a conditional `replace` (`row.eq(old)`);
+    4. if another write changed it in between, start again.
+
+    `if-match`, increments and the rules' document checks are all done in step 2, which is what makes them atomic.
+  - **Streams** (`watch.dart`): `RethinkWatch` follows the changefeeds of a stream, and `rethinkdb.table_config` for tables that come and go.
+  - **Rules** (`rules.dart`): the parser and evaluator. `.read`, `.write` and `.validate`, with `data`, `newData`, `root`, methods and operators.
+  - **Regular expressions** (`regex.dart`): a matcher for the rules' `.matches()`, as a non-backtracking automaton.
+  - **Security** (`security.dart`): `DatabaseSecurity` authenticates requests (ID tokens and admin keys), checks them against the rules, and follows `_rules` and `_auth_users` by changefeeds.
+  - **Values** (`values.dart`, `query.dart`, `paths.dart`, `push_ids.dart`): values, queries, keys and push IDs, as Firebase has them.
+- **`lib/src/auth/`**: the Auth API, under `/identitytoolkit.googleapis.com/v1/` and `/securetoken.googleapis.com/v1/token`, with `/.well-known/jwks.json` and the action page `/auth/action`.
+  - **Requests** (`handler.dart`): `AuthApi`, with its parts `actions.dart` (email actions), `admin.dart` (admin endpoints) and `idp.dart` (identity providers).
+  - **Storage** (`store.dart`): `AuthStore` keeps users in the `_auth_*` tables. Unique emails and identities come from tables keyed by them, as RethinkDB has no unique secondary indexes.
+  - **Tokens** (`tokens.dart`): ID tokens are RS256, signed by `angel3_oidc_server`'s `OpenIdSigningKey`; custom tokens are verified there too.
+  - **Passwords** (`passwords.dart`): Argon2id, hashed in another isolate.
+  - **Other files:** `email.dart` (SMTP or log), `providers.dart` (OpenID Connect and GitHub) and `config.dart`.
+- **The starter services:** `lib/src/services/services.dart` serves `greetings` at `/api/greetings` and `/ws`. These are not covered by the rules or authentication.
+- **Views:** `views/` holds the Jael templates, including `auth/email.jael` and `auth/action.jael`.
+
+### `senangin_client`
+
+The Dart client of both APIs, built on `angel3_client`.
+
+- **API:** `Senangin` gives `auth` (`SenanginAuth`) and `database` (`SenanginDatabase`, `DatabaseReference`, `Query`).
+- **Tests:** they start a `senangin_server` in the test process, which is why it is a dev dependency.
 
 ## Technology Stack & Requirements
 
 - **Language**: Dart, SDK `>=3.13.0 <4.0.0`
-- **Framework**: Angel3 `^10.0.0` (`angel3_framework`, `angel3_rethinkdb`, `angel3_websocket`, `angel3_auth`, `angel3_jael`, ...)
+- **Framework**: Angel3 `^10.0.0` (`angel3_framework`, `angel3_rethinkdb`, `angel3_websocket`, `angel3_jael`, `angel3_oidc_server`, `angel3_client`)
 - **Database**: RethinkDB 2.4+, through `belatuk_rethinkdb`
+- **Other packages**: `hashlib` (Argon2id), `jose_plus` (JWT verification), `crypto`, `mailer` (SMTP), `http`
 - **Monorepo Management**: Dart pub workspace + `melos` (`^8.9.0`)
-- The workspace resolves one version of each dependency for every package, so bump a shared dependency in all the packages that use it at once.
+- **Shared dependencies**: the workspace resolves one version of each dependency for every package, so bump a shared dependency in all the packages that use it at once.
 
 ## Development Workflow
 
 - **Setup**: Run `dart pub get` at the repository root.
-- **Melos scripts**: `melos run analyze` runs `dart analyze` in every package; `melos run test` runs `dart test` in every package that has a `test/` directory. Use `melos exec -- <command>` for anything else.
-- **Running tests**: Run `dart test` from the package's directory. The `senangin_server` tests do not need a running database; they check that the services answer `503 Service Unavailable` without one. `test/database/api_test.dart` runs the database API's tests against an in-memory store, and again against RethinkDB on `RETHINKDB_HOST` (default `localhost`) port 28015, in a `senangin_test` database it creates and drops; without a reachable RethinkDB, those are skipped. Start one with `podman run --rm -p 28015:28015 docker.io/library/rethinkdb:2.4`. `test/database/stream_test.dart` tests streams against a real HTTP server on a local port, as `angel3_test`'s client reads a response only once it is complete. `test/auth/sdk_test.dart` runs the Firebase JS SDK (`test/sdk/auth.mjs`, pinned in `test/sdk/package.json`) against the Auth API; it is skipped unless Node is installed and `npm install` was run in `test/sdk`. `test/auth/smtp_test.dart` sends an email through a local Mailpit server (`podman run --rm -p 1025:1025 -p 8025:8025 docker.io/axllent/mailpit:v1.27`), and is skipped without one.
-- **Running the server**: From `packages/senangin_server`, run `dart bin/migrate.dart up`, then `dart --observe bin/dev.dart`. The server reads `config/`, `views/` and `web/` relative to the current directory. `RETHINKDB_HOST`, `RETHINKDB_USERNAME` and `RETHINKDB_PASSWORD` override the `rethinkdb` section of the configuration.
-- **Secrets**: `jwt_secret` in `config/` signs the app's tokens. Do not commit real secrets.
-- **READMEs**: Code samples in a README must compile against the current API, and dependency snippets use the current version.
-- **Commits**: Commit messages use [Conventional Commits](https://www.conventionalcommits.org/) (`type(scope): description`, `!` for breaking changes).
-- **Changelog**: Every user-facing change gets an entry in the affected package's `CHANGELOG.md`, written as plain-English statements about the package (not commit messages). Group a release's entries under `### Breaking changes in X.Y.Z` (each entry prefixed `**Breaking:**`), `### New in X.Y.Z` and `### Fixes in X.Y.Z`, in that order, omitting empty sections. Prefix each fix with a bold area label, e.g. `* **Services:** An invalid id is a 400`. Commit messages use [Conventional Commits](https://www.conventionalcommits.org/) (`type(scope): description`, `!` for breaking changes).
+- **Melos scripts**: `melos run analyze` runs `dart analyze` in every package. `melos run test` runs `dart test` in every package that has a `test/` directory. Use `melos exec -- <command>` for anything else.
+- **Running the server**: from `packages/senangin_server`, run `dart bin/migrate.dart up`, then `dart --observe bin/dev.dart`.
+  - **Working directory:** the server reads `config/`, `views/` and `web/` relative to the current directory.
+  - **Environment variables:**
+    - `RETHINKDB_HOST`, `RETHINKDB_USERNAME` and `RETHINKDB_PASSWORD` override the `rethinkdb` section.
+    - `SENANGIN_AUTH_SIGNING_KEYS`, `SENANGIN_AUTH_ADMIN_KEYS`, `SENANGIN_AUTH_SMTP_PASSWORD` and `SENANGIN_AUTH_<PROVIDER>_CLIENT_SECRET` hold the Auth API's secrets.
+  - **The database API** is on only in `development.yaml` (`database.enabled`), where `default_rules: public` lets requests without tokens through until rules are set.
+  - **The Auth API** is off by default (`auth.enabled`): `bin/keys.dart` prints what to configure.
+- **Configuration sections**:
+  - `rethinkdb`;
+  - `database` (`enabled`, `default_rules`, `auto_create_tables`, `max_body_bytes`);
+  - `auth`: API keys, signing keys, issuer, sign-in methods, custom-token keys, admin keys, rate limits, `email` and `providers`.
+
+  The database API verifies ID tokens with `auth.signing_keys`, and admin keys with `auth.admin_keys`, whether or not the Auth API's routes are enabled. `jwt_secret` is a leftover of the starter app, and nothing of Senangin's APIs uses it.
+
+### Tests
+
+- **Where to run them:** run `dart test` from the package's directory.
+- **Without anything running**, the unit tests and the in-memory API tests run:
+  - `MemoryStore`, in `test/database/memory_store.dart`;
+  - `DatabaseSecurity.allowAll()`, for the tests of the database API outside security.
+- **With RethinkDB** on `RETHINKDB_HOST` (default `localhost`, port 28015), the RethinkDB groups run too. Each creates and drops its own database, and they are skipped when RethinkDB is not reachable. Start it with `podman run --rm -p 28015:28015 docker.io/library/rethinkdb:2.4`.
+- **Streams** are tested against a real HTTP server on a local port (`test/database/stream_helpers.dart`), as `angel3_test`'s client reads a response only once it is complete.
+- **Firebase JS SDK tests:** `test/auth/sdk_test.dart` runs the SDK against the Auth API:
+  - **scripts:** `test/sdk/auth.mjs`, `auth_email.mjs` and `auth_idp.mjs`;
+  - **the SDK** is pinned to `firebase` 13.3.0 in `test/sdk/package.json`;
+  - **skipped** unless Node is installed and `npm install` was run in `test/sdk`.
+- **SMTP:** `test/auth/smtp_test.dart` sends an email through a local Mailpit server (`podman run --rm -p 1025:1025 -p 8025:8025 docker.io/axllent/mailpit:v1.27`), and is skipped without one.
+- **Identity providers** are tested against `test/auth/fake_provider.dart`, an OpenID Connect provider and a GitHub served on a local port.
+
+### Pitfalls
+
+These cost time once; keep to them.
+
+- **`belatuk_rethinkdb` drops `null` arguments.** `r.branch(test, null, x)` and `row.eq(null)` fail with a `RqlCompileError`. Write `r.expr(null)`, or compare with `r.branch(row, …)`.
+- **Concurrent `tableCreate`s of one name make several tables.** `RethinkStore` makes one process's writes share one creation, through `_creating`. Several processes can still race, so production creates tables with `migrate`.
+- **`rethinkdb.table_config`'s changefeed lags.** Its initial results can miss a table just created, and it can tell of the drop of an earlier table of the same name after a new one exists. `RethinkWatch` lists tables with `tableList()`, tells them apart by id, and waits for a new table to be ready (`table.wait()`).
+- **`dart:io` does not tell a streamed response that its client disconnected**: writes keep succeeding. Streams write to `HttpResponse.detachSocket()`, whose stream ends when the client closes.
+- **`future.whenComplete(() => map.remove(key))`** waits for the removed future, if it is the one completing, and so never completes. Give the callback a block body.
+- **Jael:**
+  - `<extend src=…>` is relative to the template's directory (`views/auth/` extends `../layout.jael`);
+  - valueless attributes such as `required` are dropped, as Jael leaves out attributes whose value is `null` or `false` (write `required=true`, which renders the attribute bare, or an expression, as `disabled=locked`);
+  - a template that fails to parse is reported as "does not exists".
+- **Rules are evaluated synchronously.** `root` reads documents by throwing `_NeedsRoot`: `RuleSet._resolve` reads the document, and evaluates again.
+- **The Firebase SDKs:** what they send is the reference, so test changes to the Auth API with the SDK tests. Two examples of what they do:
+  - they link with `signUp`, and with `signInWithIdp` with an `idToken`;
+  - they expect tokens from `signInWithEmailLink`, without sending `returnSecureToken`.
+
+### Writing
+
+- **READMEs**: code samples in a README must compile against the current API, and dependency snippets use the current version.
+- **Commits**: commit messages use [Conventional Commits](https://www.conventionalcommits.org/) (`type(scope): description`, `!` for breaking changes).
+- **Changelog**: every user-facing change gets an entry in the affected package's `CHANGELOG.md`, written as plain-English statements about the package (not commit messages).
+  - **Sections:** group a release's entries under `### Breaking changes in X.Y.Z` (each entry prefixed `**Breaking:**`), `### New in X.Y.Z` and `### Fixes in X.Y.Z`, in that order, omitting empty sections.
+  - **Labels:** prefix each entry with a bold area label, as `* **Database:** …` or `* **Auth:** …`.
+- **Secrets**: never commit signing keys (`config/keys/`), admin keys, client secrets or SMTP passwords. Give them by environment variables or files kept out of the repository.

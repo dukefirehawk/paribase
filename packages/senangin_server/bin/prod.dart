@@ -20,7 +20,7 @@ import 'package:senangin_server/senangin_server.dart';
 // * the `MirrorsReflector` of `package:angel3_container_mirrors`, which needs
 //   the Dart VM, as `dart run`.
 void main(List<String> args) async => Runner(
-  'Starter App',
+  'Senangin',
   configureServer,
 ).run(await _withConfiguredAddress(args));
 

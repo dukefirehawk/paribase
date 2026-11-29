@@ -1,6 +1,6 @@
 # Senangin Server
 
-This is a RethinkDB starter application for [Angel3 framework](https://angel3-framework.web.app) which is a full-stack Web framework in Dart. It serves a REST and WebSocket API of greetings, stored in RethinkDB with [`angel3_rethinkdb`](https://pub.dev/packages/angel3_rethinkdb). It follows the table's changefeed, so WebSocket clients are told of every change to it, whoever made it.
+The Senangin server, built on the [Angel3 framework](https://angel3-framework.web.app), a full-stack Web framework in Dart. It serves a [Firebase Realtime Database–compatible API](#the-database-api) and a [Firebase Auth–compatible API](#the-auth-api) over RethinkDB. It also serves the REST and WebSocket API of greetings of the template it started from, stored in RethinkDB with [`angel3_rethinkdb`](https://pub.dev/packages/angel3_rethinkdb), which follows the table's changefeed, so WebSocket clients are told of every change to it, whoever made it.
 
 ## Installation & Setup
 
@@ -60,15 +60,15 @@ Before deploying, check the `jwt_secret` in `config/default.yaml` and `config/pr
 2. Or run it with [Podman](https://podman.io/). The `Containerfile` builds the native executable, and runs it in a minimal image:
 
     ```bash
-    podman build -t starter_app .
-    podman run --rm -p 3000:3000 starter_app
+    podman build -t senangin .
+    podman run --rm -p 3000:3000 senangin
     ```
 
     In a container, `localhost` is the container itself, so give the database's host with the `RETHINKDB_HOST` environment variable, or `host` in `config/`. For a database on the host machine, Podman names it `host.containers.internal`:
 
     ```bash
-    podman run --rm -e RETHINKDB_HOST=host.containers.internal starter_app /app/bin/migrate up
-    podman run --rm -p 3000:3000 -e RETHINKDB_HOST=host.containers.internal starter_app
+    podman run --rm -e RETHINKDB_HOST=host.containers.internal senangin /app/bin/migrate up
+    podman run --rm -p 3000:3000 -e RETHINKDB_HOST=host.containers.internal senangin
     ```
 
     The database must accept connections from the container, not only from `localhost` (`rethinkdb --bind all`).

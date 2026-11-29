@@ -8,7 +8,7 @@
             <input type="hidden" name="apiKey" value=apiKey>
             <input if=continueUrl != null type="hidden" name="continueUrl" value=continueUrl>
             <p>
-                <input type="password" name="newPassword" placeholder="New password" autocomplete="new-password" required="required" minlength=minLength>
+                <input type="password" name="newPassword" placeholder="New password" autocomplete="new-password" required=true minlength=minLength>
             </p>
             <p><button type="submit">Save</button></p>
         </form>
