@@ -2,6 +2,28 @@
 
 A Dart client of a [Senangin](../../README.md) server: its Firebase Auth–compatible sign-in ([`docs/auth-spec.md`](../../docs/auth-spec.md)) and its Firebase Realtime Database–compatible JSON database ([`docs/api-spec.md`](../../docs/api-spec.md)). It is built on [`angel3_client`](https://pub.dev/packages/angel3_client), and works on the Dart VM, in Flutter and on the web.
 
+See [Firebase-compatible APIs](../../docs/list-api.md) for what the server supports.
+
+## Installing
+
+The package is not published to pub.dev. Depend on it from Git:
+
+```yaml
+dependencies:
+  senangin:
+    git:
+      url: https://github.com/dukefirehawk/senangin.git
+      path: packages/senangin
+```
+
+## The server
+
+The client needs a server with both APIs turned on (see [Running with Podman](../senangin_server/contrib/deployment/README.md) for the environment variables):
+
+- **The Auth API:** `auth.enabled`, a signing key, and an API key of `auth.api_keys` to pass to `Senangin.connect`. `dart bin/keys.dart`, in `senangin_server`, generates them.
+- **Sign-in methods:** those the app uses, in `auth.sign_in_methods`: `password`, `anonymous`, `email_link` or `custom_token`. Identity providers are configured in `auth.providers` instead.
+- **The database API:** `database.enabled`, and rules that let signed-in users in: `default_rules: authenticated`, or rules of your own.
+
 ## Connecting
 
 ```dart
@@ -89,6 +111,14 @@ var subscription = senangin.database.ref('rooms').onValue.listen(
 ```dart
 senangin.database.transport = StreamTransport.webSocket;
 ```
+
+## Web apps
+
+The package compiles to JavaScript and to WebAssembly (`dart compile js`, `dart compile wasm`, or a Flutter web build). In a browser:
+
+- **CORS:** add the app's origin to the server's `auth.allowed_origins`, as `SENANGIN__AUTH__ALLOWED_ORIGINS='[http://localhost:8080]'`, unless the app is served from the server's own origin. The browser refuses calls from other origins, to both APIs.
+- **HTTPS:** on a page served over HTTPS, connect to an `https://` URL, or the browser blocks the requests, and the WebSocket of the streams, as mixed content.
+- **Streams** use the WebSocket transport by default (see [Streams](#streams)).
 
 ## Backends
 
