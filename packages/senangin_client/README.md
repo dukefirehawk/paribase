@@ -1,6 +1,6 @@
 # senangin_client
 
-A Dart client of a [Senangin](../../README.md) server: its Firebase Auth–compatible sign-in ([`docs/auth-spec.md`](../../docs/auth-spec.md)) and its Firebase Realtime Database–compatible JSON database ([`docs/api-spec.md`](../../docs/api-spec.md)). It is built on [`angel3_client`](https://pub.dev/packages/angel3_client), and works on the Dart VM, in Flutter and on the web. Streams need the Dart VM or Flutter (see [Streams](#streams)).
+A Dart client of a [Senangin](../../README.md) server: its Firebase Auth–compatible sign-in ([`docs/auth-spec.md`](../../docs/auth-spec.md)) and its Firebase Realtime Database–compatible JSON database ([`docs/api-spec.md`](../../docs/api-spec.md)). It is built on [`angel3_client`](https://pub.dev/packages/angel3_client), and works on the Dart VM, in Flutter and on the web.
 
 ## Connecting
 
@@ -76,7 +76,16 @@ var subscription = senangin.database.ref('rooms').onValue.listen(
 - **Reconnecting:** a stream reconnects when its connection fails, waiting up to `database.maxReconnectDelay`. When its ID token expires, it reconnects with a new one.
 - **Ending:** it fails with a `PermissionDeniedException` when the rules do not allow it, or stop allowing it.
 
-Streams read the server's response as it comes. `package:http`'s browser client buffers responses, so streams do not work in a browser yet. REST calls do.
+**Transports.** Streams follow the server in one of two ways, chosen by `database.transport`:
+- **`StreamTransport.serverSentEvents`** (the default on the Dart VM and in Flutter): a server-sent events response per stream.
+- **`StreamTransport.webSocket`** (the default in browsers, where HTTP clients buffer responses): one WebSocket to `/.streams` carries every stream.
+  - **Fewer connections:** it gets around browsers' limit of about six HTTP/1.1 connections per site.
+  - **Tokens:** the client sends refreshed ID tokens over the socket, without reconnecting.
+  - **Opening and closing:** the socket opens with the first stream, and closes `database.socketIdleTimeout` after the last one ends.
+
+```dart
+senangin.database.transport = StreamTransport.webSocket;
+```
 
 ## Backends
 

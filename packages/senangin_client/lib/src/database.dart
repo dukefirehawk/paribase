@@ -3,10 +3,14 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:http/http.dart' as http;
+import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'auth.dart' show SenanginUser;
 import 'errors.dart';
 import 'senangin.dart';
 import 'values.dart';
+
+part 'socket.dart';
 
 /// Values the server writes, in a value given to [DatabaseReference.set],
 /// [DatabaseReference.update] or [DatabaseReference.push].
@@ -57,7 +61,25 @@ class SenanginDatabase {
   /// connection failed: it doubles from a second up to this.
   Duration maxReconnectDelay = const Duration(seconds: 30);
 
+  /// How streams follow the server: one WebSocket for all of them in
+  /// browsers, and a server-sent events response per stream elsewhere, by
+  /// default.
+  StreamTransport transport = _inBrowser
+      ? StreamTransport.webSocket
+      : StreamTransport.serverSentEvents;
+
+  /// How long the WebSocket of [StreamTransport.webSocket] stays open after
+  /// its last stream ends.
+  Duration socketIdleTimeout = const Duration(seconds: 30);
+
+  late final _socket = _StreamSocket(this);
+
+  /// How many WebSocket connections the streams opened, for tests.
+  int get socketConnectionsOpened => _socket.connectionsOpened;
+
   SenanginDatabase(this._senangin);
+
+  Future<void> dispose() => _socket.dispose();
 
   /// The reference of [path], as `users/alice`, or of the root.
   DatabaseReference ref([String path = '']) =>
@@ -274,7 +296,24 @@ class DatabaseReference extends Query {
   /// The events of the server's stream of the path: a `put` of the whole
   /// value, then one of each change. After a reconnection, a `put` of the
   /// whole value comes again.
-  Stream<DatabaseEvent> get onEvent {
+  Stream<DatabaseEvent> get onEvent =>
+      _database.transport == StreamTransport.webSocket
+      ? _socketEvents()
+      : _serverSentEvents();
+
+  Stream<DatabaseEvent> _socketEvents() {
+    late StreamController<DatabaseEvent> controller;
+    String? id;
+    controller = StreamController<DatabaseEvent>(
+      onListen: () => id = _database._socket.subscribe(path, controller),
+      onCancel: () {
+        if (id != null) _database._socket.unsubscribe(id!);
+      },
+    );
+    return controller.stream;
+  }
+
+  Stream<DatabaseEvent> _serverSentEvents() {
     late StreamController<DatabaseEvent> controller;
     StreamSubscription<String>? lines;
     var cancelled = false;

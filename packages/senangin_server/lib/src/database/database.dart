@@ -15,6 +15,7 @@ export 'errors.dart';
 export 'handler.dart';
 export 'rules.dart';
 export 'security.dart';
+export 'socket.dart' show StreamSockets, streamsPath, streamsProtocol;
 export 'store.dart';
 export 'watch.dart';
 
@@ -96,5 +97,6 @@ Future<void> configureServer(Angel app) async {
     maxBodyBytes: config['max_body_bytes'] as int? ?? 16 * 1024 * 1024,
     logger: app.logger,
   );
+  app.shutdownHooks.add((_) => api.sockets.close());
   app.fallback(api.handleRequest);
 }

@@ -8,6 +8,7 @@ environment:
 dependencies:
   angel3_client: ^10.0.1
   http: ^1.6.0
+  web_socket_channel: ^3.0.3
 dev_dependencies:
   angel3_framework: ^10.0.0
   angel3_oidc_server: ^10.0.1

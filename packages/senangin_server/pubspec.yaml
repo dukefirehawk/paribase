@@ -1,6 +1,6 @@
 name: senangin_server
 version: 1.0.0
-description: The Senangin server: Firebase-compatible database and Auth APIs over RethinkDB, built on Angel3
+description: "The Senangin server: Firebase-compatible database and Auth APIs over RethinkDB, built on Angel3"
 publish_to: none
 resolution: workspace
 environment:

@@ -362,6 +362,109 @@ void main() async {
       });
     });
 
+    group('streams over a WebSocket', () {
+      late Senangin senangin;
+      late Senangin other;
+
+      setUp(() async {
+        senangin = client()..database.transport = StreamTransport.webSocket;
+        other = client();
+        await senangin.auth.signUp('alice@example.com', 'secret1');
+        await other.auth.signUp('bob@example.com', 'secret1');
+      });
+
+      test('follow many paths over one connection', () async {
+        await senangin.database.ref('rooms/r1').set({'title': 'Lobby'});
+        var rooms = StreamQueue<Object?>(
+          senangin.database.ref('rooms').onValue,
+        );
+        var notes = StreamQueue<Object?>(
+          senangin.database.ref('notes/n1').onValue,
+        );
+        expect(await rooms.next, {
+          'r1': {'title': 'Lobby'},
+        });
+        expect(await notes.next, isNull);
+
+        await other.database.ref('rooms/r2').set({'title': 'Garden'});
+        expect(await rooms.next, {
+          'r1': {'title': 'Lobby'},
+          'r2': {'title': 'Garden'},
+        });
+        await other.database.ref('notes/n1').set('Hello');
+        expect(await notes.next, 'Hello');
+        expect(senangin.database.socketConnectionsOpened, 1);
+        await rooms.cancel();
+        await notes.cancel();
+      });
+
+      test(
+        'fail when the rules do not allow them, or stop allowing them',
+        () async {
+          var values = StreamQueue<Object?>(
+            senangin.database.ref('rooms').onValue,
+          );
+          expect(await values.next, isNull);
+          await server.rules.save(RuleSet.parse('{"rules": {}}'));
+          await expectLater(
+            values.next,
+            throwsA(isA<PermissionDeniedException>()),
+          );
+          await expectLater(
+            senangin.database.ref('secret').onValue.first,
+            throwsA(isA<PermissionDeniedException>()),
+          );
+        },
+      );
+
+      test('reconnect when the connection is lost', () async {
+        var values = StreamQueue<Object?>(
+          senangin.database.ref('rooms').onValue,
+        );
+        expect(await values.next, isNull);
+        await server.dropSockets();
+        // After the reconnection, the whole value comes again.
+        expect(await values.next.timeout(const Duration(seconds: 10)), isNull);
+        await other.database.ref('rooms/r1').set('Back');
+        expect(await values.next, {'r1': 'Back'});
+        expect(senangin.database.socketConnectionsOpened, 2);
+        await values.cancel();
+      });
+    });
+
+    test('streams over a WebSocket go on after their token expires, on one connection', () async {
+      var shortServer = await TestServer.start(
+        db,
+        r,
+        testDatabase,
+        idTokenLifetime: const Duration(seconds: 3),
+      );
+      var senangin = Senangin.connect(
+        '${shortServer.base}',
+        apiKey: apiKey,
+        refreshMargin: const Duration(seconds: 1),
+      )..database.transport = StreamTransport.webSocket;
+      try {
+        await senangin.auth.signUp('frank@example.com', 'secret1');
+        var values = StreamQueue<Object?>(
+          senangin.database.ref('notes').onValue,
+        );
+        expect(await values.next, isNull);
+        await Future<void>.delayed(const Duration(seconds: 5));
+        var admin = client(adminKey: adminKey);
+        await admin.database.ref('notes/n1').set('Hello');
+        expect(await values.next.timeout(const Duration(seconds: 10)), {
+          'n1': 'Hello',
+        });
+        // The new tokens were sent over the same connection.
+        expect(senangin.database.socketConnectionsOpened, 1);
+        await values.cancel();
+      } finally {
+        await senangin.close();
+        await shortServer.close();
+      }
+    });
+
     test('streams go on after their token expires', () async {
       var shortServer = await TestServer.start(
         db,

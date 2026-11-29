@@ -20,8 +20,12 @@ class TestServer {
   final Uri base;
   final MemoryRules rules;
   final RethinkUserStatuses _users;
+  final DatabaseApi database;
 
-  TestServer._(this._http, this.base, this.rules, this._users);
+  TestServer._(this._http, this.base, this.rules, this._users, this.database);
+
+  /// Closes the WebSockets of streams, as when the server restarts.
+  Future<void> dropSockets() => database.sockets.close();
 
   static Future<TestServer> start(
     Connection connection,
@@ -50,18 +54,17 @@ class TestServer {
     var users = RethinkUserStatuses(connection, r, database: database);
     var app = Angel();
     app.fallback(AuthApi(config, auth).handleRequest);
-    app.fallback(
-      DatabaseApi(
-        RethinkStore(connection, r, database: database, autoCreateTables: true),
-        security: DatabaseSecurity(
-          idTokens: IdTokens.of(config),
-          adminKeys: {adminKey},
-          rules: rules,
-          users: users,
-        ),
-        keepAliveInterval: const Duration(seconds: 2),
-      ).handleRequest,
+    var databaseApi = DatabaseApi(
+      RethinkStore(connection, r, database: database, autoCreateTables: true),
+      security: DatabaseSecurity(
+        idTokens: IdTokens.of(config),
+        adminKeys: {adminKey},
+        rules: rules,
+        users: users,
+      ),
+      keepAliveInterval: const Duration(seconds: 2),
     );
+    app.fallback(databaseApi.handleRequest);
     var http = AngelHttp(app);
     var server = await http.startServer('127.0.0.1', 0);
     return TestServer._(
@@ -69,6 +72,7 @@ class TestServer {
       Uri.parse('http://127.0.0.1:${server.port}'),
       rules,
       users,
+      databaseApi,
     );
   }
 

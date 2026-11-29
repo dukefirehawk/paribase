@@ -18,6 +18,7 @@ export 'src/database.dart'
         Query,
         SenanginDatabase,
         ServerValue,
+        StreamTransport,
         Transaction,
         ValueWithETag;
 export 'src/errors.dart';

@@ -1,6 +1,6 @@
 # Senangin REST API Specification
 
-Status: **Draft**. Phases 1 to 6b of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`). Rules that use what later phases add are refused with a `400` until those phases are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
+Status: **Draft**. Phases 1 to 7 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`). Rules that use what later phases add are refused with a `400` until those phases are implemented. The `greetings` table is also served at `/api/greetings` and `/ws`.
 
 Senangin serves the [Firebase Realtime Database REST API](https://firebase.google.com/docs/reference/rest/database) on top of RethinkDB. A client written against that API should work against Senangin once its base URL is changed. Where Senangin cannot behave like Firebase, this document says so under **Differences from Firebase**.
 
@@ -290,6 +290,95 @@ Two details of `rethinkdb.table_config` shape how the server uses it:
 
 **One feed per stream.** Each stream has its own feeds, so its first `put` and the changes after it are consistent. One feed per table per server process, shared by every stream on that table, would cost the database less with many listeners. But a stream joining a running feed would have to read its snapshot separately, and could not tell which of the feed's changes the snapshot already holds: replaying them could briefly send an older value. Sharing feeds is left for later, if the number of streams needs it, together with keeping the table in memory to take the snapshots from.
 
+### 7.2 Streams over a WebSocket
+
+Phase 7. A client can follow many paths over one WebSocket, instead of one HTTP response per stream as in 7 and [7.1](#71-changefeeds).
+
+**Why.** Browsers keep at most about six HTTP/1.1 connections to a site, and each stream of 7 holds one open, so a page with a few streams blocks its own requests. One socket carries any number of subscriptions. It also takes a refreshed token without reconnecting, and works in browsers, whose HTTP clients buffer responses.
+
+The protocol is Senangin's own. It is not Firebase's, whose WebSocket protocol is not documented, and the Firebase SDKs cannot use it.
+
+#### The connection
+
+- **The endpoint:** `GET /.streams`, upgraded to a WebSocket (RFC 6455), over `ws://` or, in production, `wss://`.
+  - No key of the database can start with `.`, so the path does not collide with the database's paths.
+  - It does not collide with the `/ws` of the `greetings` service either.
+- **The protocol version:** the client asks for the subprotocol `senangin.v1` (`Sec-WebSocket-Protocol`). A request without it is a `400`, before the upgrade.
+- **Messages:** every message is a text frame of one JSON object, with a `type`. A binary frame, a message that is not such an object, or one of an unknown `type`, closes the connection with `1002` (protocol error).
+- **Size:** a client's message is at most 64 KB (`1009` otherwise). A frame larger than 1 MB is refused as it is read, with `1002`, so that no message is kept whole in memory before it is refused. The server's messages are as large as the values they send.
+- **Without the database:** when the server is not connected to the database, the upgrade is answered with a `503`.
+
+#### Authentication
+
+A browser's WebSocket cannot send an `Authorization` header, so tokens are sent as messages. A token in the URL would be logged. A connection starts anonymous.
+
+```json
+{"type": "auth", "token": "<ID token or admin key>"}
+{"type": "auth", "token": null}
+```
+
+- **Checking:** the token is checked as in [8.1](#81-tokens), and the server answers with `{"type": "auth", "ok": true}`, or with `{"type": "auth", "ok": false, "message": "Invalid token."}` (or `Expired token.`), leaving the connection as it was.
+- **Changing:** `auth` can be sent at any time, as when the client refreshed its ID token. `null` makes the connection anonymous again.
+- **Every subscription follows:** the subscriptions are checked again with the new requester. Those it may not read get `cancel`, and the others go on, without a new first event.
+
+**When the token stops working.** When the connection's token expires or is revoked, or its user is disabled or deleted, the server sends:
+
+```json
+{"type": "auth_revoked", "message": "The credential has expired."}
+```
+
+The connection's subscriptions are then **paused**: no event is sent until the client sends a new `auth`.
+- **Resuming:** with a new `auth`, each subscription is checked again with the new requester. If it may still read, it resumes with a `put` of the whole value at `/` (the changes made while it was paused are not sent one by one). Otherwise, it gets `cancel`.
+- **Timeout:** without a new `auth` within 60 seconds, the server closes the connection with `1008` (policy violation).
+- **Admin keys** do not expire, so connections of admins are never paused.
+
+There is no cookie or other credential the browser sends by itself, so another site that opens a socket to the server is an anonymous client like any other. The origin of the upgrade is therefore not checked.
+
+#### Subscriptions
+
+```json
+{"type": "subscribe", "id": "s1", "path": "/rooms/lobby"}
+{"type": "unsubscribe", "id": "s1"}
+```
+
+- **`id`:** the client's name for the subscription: a string of at most 64 characters, unique among the connection's subscriptions. A taken `id` is an `error`.
+- **`path`:** a path of the database, as the path of a `.json` request without `.json`. Keys are checked as in [2.1](#21-paths). Query parameters are not supported, as on the streams of 7.
+- **Checks:** the read is checked as a stream's is ([8.2](#82-rules), [8.4](#84-regular-expressions-data-in-reads-and-root)). A subscription the rules do not allow is answered `{"type": "cancel", "id": "s1"}` at once.
+- **Limits:** a connection has at most 100 subscriptions, and a `subscribe` beyond that is an `error`. One path can have several subscriptions, which are followed separately.
+- **`unsubscribe`** stops a subscription. Events of it that were on their way may still come before the server stops it, and the client ignores them. An unknown `id` is ignored.
+
+Each subscription is followed as a stream of [7.1](#71-changefeeds) is, by its own changefeeds, and its events are those of 7, tagged with its `id`:
+
+```json
+{"type": "put", "id": "s1", "path": "/", "data": {"title": "Lobby"}}
+{"type": "put", "id": "s1", "path": "/messages/m1", "data": {"text": "Hi"}}
+{"type": "cancel", "id": "s1"}
+```
+
+- **The first event** of a subscription is a `put` of the whole value at `/`.
+- **Order:** the events of a subscription are in order, but the events of different subscriptions are not ordered between them.
+- **`cancel`** ends a subscription: the rules do not allow it, or stopped allowing it. Its `id` can then be used again.
+- **Events the client does not use:** `patch` events are not sent, as in 7.
+
+**Errors** of a message are sent as `{"type": "error", "id": "s1", "status": 400, "message": "…"}`, with the `id` of the subscription they are of, if any. They do not close the connection. The `status` is that of the same request over HTTP: `400`, `401` or `503`.
+
+#### Keeping the connection
+
+- **Pings:** the server sends a WebSocket ping every 30 seconds, which browsers answer by themselves, and closes the connection if no pong comes within 30 seconds after.
+- **Application-level pings:** a client can also send `{"type": "ping"}`, answered by `{"type": "pong"}`, to check the connection from its side.
+- **Slow clients:** when the client reads so slowly that more than 1 MB of messages waits to be sent to it, the server closes the connection with `4000` (too slow), rather than keep its events in memory without bound.
+- **When the server stops:** it closes connections with `1001` (going away).
+- **When the connection closes,** whoever closes it, every subscription and its changefeeds are stopped.
+
+**Reconnecting** is the client's work: after a lost connection, it opens a new one, sends its `auth`, and subscribes again. Each subscription starts again with a `put` of the whole value.
+
+#### The client
+
+In phase 7, `senangin_client` follows its `onValue` and `onEvent` streams over one shared socket in browsers, where streams of 7 do not work. On the Dart VM and in Flutter it can do so too, with `database.transport = StreamTransport.webSocket`; the default there stays the streams of 7.
+- **The socket:** it is opened with the first stream, and closed a while after the last one ends.
+- **Tokens:** a refreshed ID token is sent with `auth`, without reconnecting.
+- **After a lost connection,** the client reconnects with backoff, sends its token, and subscribes again with the same `id`s.
+
 ## 8. Authentication and rules
 
 Phase 4 is built after phase A of the [Auth API](auth-spec.md#12-implementation-phases), which issues the tokens it checks.
@@ -565,6 +654,7 @@ database:
 - **Table keys:** the first key of a path is limited to `[A-Za-z0-9_]`, up to 64 characters, and keys starting with `_` are reserved. Document keys are limited to 127 bytes.
 - **Multi-location writes:** a `PATCH`, or a `PUT` or `DELETE` of a whole table, that touches several documents is not atomic. Each document is written atomically, but a failure can leave some documents written and others not.
 - **Streaming events:** every change is sent as a `put` (Firebase sends a `patch` for a `PATCH`), a whole-table delete is one `put` per document, and filtered streams are not supported.
+- **WebSocket:** streams over a WebSocket ([7.2](#72-streams-over-a-websocket)) use Senangin's own protocol, not Firebase's, so the Firebase SDKs cannot use them.
 - **Queries:** they are evaluated by reading the whole value at the path (see [4.2](#42-filtering)), and indexes are not required for them.
 - **Rules:** only the subset in [8.2](#82-rules), [8.3](#83-data-in-rules) and [8.4](#84-regular-expressions-data-in-reads-and-root) is supported. Query-based rules (`query.orderByChild`, …) and `.indexOn` are not supported.
 - **`root`** reads documents, not whole tables, and is not atomic with the write ([8.4](#84-regular-expressions-data-in-reads-and-root)).
@@ -583,5 +673,6 @@ database:
 | 5 (done) | `senangin_client`: a Dart client for this API and the Auth API, built on `angel3_client` (see its [README](../packages/senangin_client/README.md)) |
 | 6a (done) | Data in rules: `.validate`, `data` and `newData` in `.write` and `.validate`, snapshot and string methods, operators and `now`, checked atomically per document ([8.3](#83-data-in-rules)) |
 | 6b (done) | `.matches()` with bounded regular expressions; `data` in `.read`, checked on reads and on each event of a stream; `root`, as a check that is not atomic ([8.4](#84-regular-expressions-data-in-reads-and-root)) |
+| 7 (done) | Streams over a WebSocket: `/.streams`, with authentication by message, many subscriptions per connection, pausing on `auth_revoked`, and a client transport for browsers ([7.2](#72-streams-over-a-websocket)) |
 
 Later, and outside this document: a subset of the Firebase Auth REST API (`identitytoolkit.googleapis.com/v1/accounts:*`), and a file storage API modelled on Cloud Storage for Firebase. The Firestore API is not planned.

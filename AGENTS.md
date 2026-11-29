@@ -16,7 +16,7 @@ This repository is a **monorepo** organised as a [Dart pub workspace](https://da
   - **New packages** must be added to `workspace:`.
   - **Melos** is configured under the `melos:` key of the same file; there is no `melos.yaml`.
 - **Specifications** (`docs/`): the reference for both APIs. Keep them in step with the implementation, and say there where Senangin differs from Firebase.
-  - `api-spec.md` specifies the database API. All its phases (1–6b) are implemented.
+  - `api-spec.md` specifies the database API. All its phases (1–7) are implemented.
   - `auth-spec.md` specifies the Auth API. All its phases (A–E) are implemented.
 - **Packages** (`packages/`): none are published (`publish_to: none`).
 
@@ -42,6 +42,7 @@ The Angel3 server.
 
     `if-match`, increments and the rules' document checks are all done in step 2, which is what makes them atomic.
   - **Streams** (`watch.dart`): `RethinkWatch` follows the changefeeds of a stream, and `rethinkdb.table_config` for tables that come and go.
+  - **Streams over a WebSocket** (`socket.dart`): `StreamSockets` serves `/.streams`. It does the handshake itself to keep the socket, and puts outgoing messages through an outbox. When `dart:io`'s backpressure has held more than 1 MB there, the client is cut off.
   - **Rules** (`rules.dart`): the parser and evaluator. `.read`, `.write` and `.validate`, with `data`, `newData`, `root`, methods and operators.
   - **Regular expressions** (`regex.dart`): a matcher for the rules' `.matches()`, as a non-backtracking automaton.
   - **Security** (`security.dart`): `DatabaseSecurity` authenticates requests (ID tokens and admin keys), checks them against the rules, and follows `_rules` and `_auth_users` by changefeeds.
@@ -60,6 +61,7 @@ The Angel3 server.
 The Dart client of both APIs, built on `angel3_client`.
 
 - **API:** `Senangin` gives `auth` (`SenanginAuth`) and `database` (`SenanginDatabase`, `DatabaseReference`, `Query`).
+- **Streams** use server-sent events, or one shared WebSocket (`socket.dart`, the default in browsers), as `database.transport` says.
 - **Tests:** they start a `senangin_server` in the test process, which is why it is a dev dependency.
 
 ## Technology Stack & Requirements
@@ -87,7 +89,7 @@ The Dart client of both APIs, built on `angel3_client`.
   - `database` (`enabled`, `default_rules`, `auto_create_tables`, `max_body_bytes`);
   - `auth`: API keys, signing keys, issuer, sign-in methods, custom-token keys, admin keys, rate limits, `email` and `providers`.
 
-  The database API verifies ID tokens with `auth.signing_keys`, and admin keys with `auth.admin_keys`, whether or not the Auth API's routes are enabled. `jwt_secret` is a leftover of the starter app, and nothing of Senangin's APIs uses it.
+  The database API verifies ID tokens with `auth.signing_keys`, and admin keys with `auth.admin_keys`, whether or not the Auth API's routes are enabled.
 
 ### Tests
 
@@ -102,6 +104,7 @@ The Dart client of both APIs, built on `angel3_client`.
   - **the SDK** is pinned to `firebase` 13.3.0 in `test/sdk/package.json`;
   - **skipped** unless Node is installed and `npm install` was run in `test/sdk`.
 - **SMTP:** `test/auth/smtp_test.dart` sends an email through a local Mailpit server (`podman run --rm -p 1025:1025 -p 8025:8025 docker.io/axllent/mailpit:v1.27`), and is skipped without one.
+- **Streams over a WebSocket** are tested over real connections (`test/database/socket_test.dart`). A client that reads too slowly is made by pausing the subscription of a `dart:io` WebSocket: its socket stops reading.
 - **Identity providers** are tested against `test/auth/fake_provider.dart`, an OpenID Connect provider and a GitHub served on a local port.
 
 ### Pitfalls

@@ -76,6 +76,7 @@ class Senangin {
       client.send(request);
 
   Future<void> close() async {
+    await database.dispose();
     await auth.dispose();
     await client.close();
   }

@@ -50,7 +50,7 @@ RethinkDB's web UI is not published. To open it at <http://localhost:8080>, unco
 
 ## Notes
 
-* **Secrets**: the image includes `config/`, so its `jwt_secret` values. `angel3 init` generates them for a new project; keep `config/production.yaml` out of public repositories, or replace its secret before deploying. Change the database's default password too.
+* **Secrets**: the image includes `config/`, but not `config/keys/`, so it has no signing key of the Auth API, nor any other secret. Give them to the container by environment variables (`SENANGIN_AUTH_SIGNING_KEYS`, a path to a key mounted into it, `SENANGIN_AUTH_ADMIN_KEYS`, `SENANGIN_AUTH_SMTP_PASSWORD`, …). Change the database's default password too.
 * **Static files**: the files of `web/` are built into the image, so rebuild it (`up --build`) after changing them. In production, browsers cache them for an hour, and then check them with an ETag. At higher traffic, a reverse proxy such as NGINX can serve them instead.
 * **Network**: the server is published on `127.0.0.1` only, and the database not at all. Change `ports` of `app` in `compose.yaml` to `"3000:3000"` to expose the server on every interface.
 * **Hardening**: `app` and `migrate` run with a read-only root filesystem, no Linux capabilities and `no-new-privileges`.

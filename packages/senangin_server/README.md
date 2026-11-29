@@ -40,7 +40,7 @@ The Senangin server, built on the [Angel3 framework](https://angel3-framework.we
 
 ### Production
 
-Before deploying, check the `jwt_secret` in `config/default.yaml` and `config/production.yaml`: it signs the app's tokens. If it is still `INSECURE_DEFAULT_SECRET`, replace it with a random one (`angel3 key` generates new ones). `angel3 init` already does this for a new project. Keep the secrets out of public repositories, as anyone who knows one can sign tokens the app accepts.
+Before deploying, generate the secrets of the Auth API with `dart bin/keys.dart`: its signing key signs the ID tokens the database's rules trust, and its admin key bypasses the rules. Give them with `SENANGIN_AUTH_SIGNING_KEYS` and `SENANGIN_AUTH_ADMIN_KEYS`, or files kept out of the repository (`config/keys/` is ignored), as anyone who has one can sign tokens the server accepts, or read and write everything.
 
 1. Run the following command:
 

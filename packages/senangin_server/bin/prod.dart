@@ -19,10 +19,8 @@ import 'package:senangin_server/senangin_server.dart';
 //   generates, which can be compiled with `dart compile exe`; or
 // * the `MirrorsReflector` of `package:angel3_container_mirrors`, which needs
 //   the Dart VM, as `dart run`.
-void main(List<String> args) async => Runner(
-  'Senangin',
-  configureServer,
-).run(await _withConfiguredAddress(args));
+void main(List<String> args) async =>
+    Runner('Senangin', configureServer).run(await _withConfiguredAddress(args));
 
 /// Listens on the `host` and `port` of `config/`, unless `-a`/`--address` or
 /// `-p`/`--port` is given, as the last value of an option is the one used.

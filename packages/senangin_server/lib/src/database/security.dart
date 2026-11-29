@@ -161,8 +161,21 @@ class DatabaseSecurity {
     if (bearer != null && adminKeys.any((key) => _equal(key, bearer!))) {
       return Requester.administrator;
     }
-    var token = bearer ?? parameter;
+    return authenticateToken(bearer ?? parameter, admin: false);
+  }
+
+  /// Who has [token]: the user of an ID token, an admin of an admin key
+  /// (with [admin]), or no one for `null`. Throws a `401` for any other
+  /// token.
+  Future<Requester> authenticateToken(
+    String? token, {
+    bool admin = true,
+  }) async {
+    await rules.ready;
     if (token == null) return Requester.anonymous;
+    if (admin && adminKeys.any((key) => _equal(key, token))) {
+      return Requester.administrator;
+    }
 
     var verifier = idTokens;
     if (verifier == null) throw const DatabaseException(401, 'Invalid token.');

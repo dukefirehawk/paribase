@@ -13,6 +13,7 @@ import 'push_ids.dart';
 import 'query.dart';
 import 'rules.dart';
 import 'security.dart';
+import 'socket.dart';
 import 'store.dart';
 import 'values.dart';
 import 'values.dart' as values show shallow;
@@ -46,6 +47,10 @@ class DatabaseApi {
   final PushIdGenerator _pushIds;
   final Logger _logger;
 
+  /// The streams over a WebSocket, at `/.streams` (see `docs/api-spec.md`,
+  /// 7.2).
+  late final StreamSockets sockets;
+
   DatabaseApi(
     this.store, {
     required this.security,
@@ -53,13 +58,33 @@ class DatabaseApi {
     this.keepAliveInterval = const Duration(seconds: 30),
     PushIdGenerator? pushIds,
     Logger? logger,
+    Duration socketPingInterval = const Duration(seconds: 30),
+    Duration socketReauthenticationTimeout = const Duration(seconds: 60),
+    int socketMaxQueuedBytes = 1024 * 1024,
   }) : _pushIds = pushIds ?? PushIdGenerator(),
-       _logger = logger ?? Logger('senangin.database');
+       _logger = logger ?? Logger('senangin.database') {
+    sockets = StreamSockets(
+      store,
+      security,
+      logger: _logger,
+      pingInterval: socketPingInterval,
+      reauthenticationTimeout: socketReauthenticationTimeout,
+      maxQueuedBytes: socketMaxQueuedBytes,
+    );
+  }
 
   /// A request handler, for `app.fallback`. Requests whose path does not end
   /// in `.json` are left to the next handlers.
   Future<bool> handleRequest(RequestContext req, ResponseContext res) async {
     var path = req.uri?.path ?? '';
+    if (path == streamsPath) {
+      try {
+        await sockets.handle(req, res);
+      } on DatabaseException catch (e) {
+        await _sendError(res, e.statusCode, e.message, pretty: false);
+      }
+      return false;
+    }
     if (!path.endsWith('.json')) return true;
 
     var query = req.uri?.queryParameters ?? const {};
