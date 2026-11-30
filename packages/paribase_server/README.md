@@ -1,5 +1,12 @@
 # PariBase Server
 
+[![PariBase](../../assets/branding/paribase_logo.jpeg)](https://github.com/dukefirehawk/paribase)
+
+![Pub Version (including pre-releases)](https://img.shields.io/pub/v/paribase?include_prereleases)
+[![Discord](https://img.shields.io/discord/1060322353214660698)](https://discord.gg/3X6bxTUdCM)
+[![License](https://img.shields.io/github/license/dukefirehawk/paribase)](https://github.com/dukefirehawk/paribase/blob/master/LICENSE)
+[![melos](https://img.shields.io/badge/maintained%20with-melos-f700ff.svg?style=flat-square)](https://github.com/invertase/melos)
+
 The PariBase server, built on the [Angel3 framework](https://angel3-framework.web.app), a full-stack Web framework in Dart. It serves a [Firebase Realtime Database–compatible API](#the-database-api) and a [Firebase Auth–compatible API](#the-auth-api) over RethinkDB.
 
 ## Installation & Setup

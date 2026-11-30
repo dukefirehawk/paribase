@@ -1,5 +1,12 @@
 # PariBase
 
+[![PariBase](assets/branding/paribase_logo.jpeg)](https://github.com/dukefirehawk/paribase)
+
+![Pub Version (including pre-releases)](https://img.shields.io/pub/v/paribase?include_prereleases)
+[![Discord](https://img.shields.io/discord/1060322353214660698)](https://discord.gg/3X6bxTUdCM)
+[![License](https://img.shields.io/github/license/dukefirehawk/paribase)](https://github.com/dukefirehawk/paribase/blob/master/LICENSE)
+[![melos](https://img.shields.io/badge/maintained%20with-melos-f700ff.svg?style=flat-square)](https://github.com/invertase/melos)
+
 Self-hosted, real-time storage powered by RethinkDB with a Firebase-compatible REST API.
 
 PariBase serves two Firebase APIs from your own server, built with the [Angel3](https://github.com/dart-backend/angel) framework in Dart:
