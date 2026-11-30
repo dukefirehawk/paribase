@@ -18,6 +18,12 @@ dependencies:
 
 ## The server
 
+The server is published as a container image, [`ghcr.io/dukefirehawk/senangin`](https://github.com/dukefirehawk/senangin/pkgs/container/senangin), tagged `main`, each release's version, and `sha-<commit>`:
+
+```bash
+podman pull ghcr.io/dukefirehawk/senangin:main
+```
+
 The client needs a server with both APIs turned on (see [Running with Podman](../senangin_server/contrib/deployment/README.md) for the environment variables):
 
 - **The Auth API:** `auth.enabled`, a signing key, and an API key of `auth.api_keys` to pass to `Senangin.connect`. `dart bin/keys.dart`, in `senangin_server`, generates them.
