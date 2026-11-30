@@ -99,12 +99,33 @@ For an OpenID Connect provider `oidc.<name>`, add `SENANGIN_AUTH_OIDC_<NAME>_CLI
 
 The paths of `SENANGIN_AUTH_SIGNING_KEYS` are read in the container, whose working directory is `/app`: `config/keys/<file>.json` is a key of `SENANGIN_KEYS_DIR`. A key that cannot be read stops the server when it starts.
 
-The secrets do not turn the Auth API on: set `SENANGIN__AUTH__ENABLED`, `SENANGIN__AUTH__API_KEYS` and `SENANGIN__AUTH__ISSUER` too (see [Overriding `config/`](#overriding-config)). `bin/keys.dart` prints the keys:
+The secrets do not turn the Auth API on: set `SENANGIN__AUTH__ENABLED`, `SENANGIN__AUTH__API_KEYS` and `SENANGIN__AUTH__ISSUER` too (see [Overriding `config/`](#overriding-config)).
+
+### Generating the keys
+
+The image includes `keys`, the compiled `bin/keys.dart`, so the keys can be made without the Dart SDK. From `packages/senangin_server`, once the image is built (`up --build`):
 
 ```bash
-# From packages/senangin_server
-dart bin/keys.dart
+podman run --rm --umask 0077 -v ./config/keys:/app/config/keys:z localhost/senangin:latest /app/bin/keys
 ```
+
+* **The signing key** is written to `config/keys/<id>.json`, the default `SENANGIN_KEYS_DIR`. The path it prints, `config/keys/<id>.json`, is the one for `SENANGIN_AUTH_SIGNING_KEYS`.
+* **The API key and the admin key** are printed. Set them in `SENANGIN__AUTH__API_KEYS` and `SENANGIN_AUTH_ADMIN_KEYS`.
+* **`--umask 0077`** makes the key readable by its owner only. The image has no `chmod`, so without it the key is readable by everyone on the host, and `keys` says so.
+
+With the Dart SDK, `dart bin/keys.dart` does the same from `packages/senangin_server`.
+
+### Minting custom tokens
+
+The image also includes `token`, the compiled `bin/token.dart`, which mints a [custom token](../../../../docs/auth-spec.md#34-custom-tokens) to try `accounts:signInWithCustomToken`, with an `hs256_secret` of `auth.custom_token_keys`:
+
+```bash
+podman run --rm \
+  -e SENANGIN__AUTH__CUSTOM_TOKEN_KEYS='{backend: {hs256_secret: <a secret of 32 bytes or more>}}' \
+  localhost/senangin:latest /app/bin/token --uid alice --iss backend --claim role=editor
+```
+
+The server must have the same key in `auth.custom_token_keys`, and `custom_token` in `SENANGIN__AUTH__SIGN_IN_METHODS`.
 
 ## Notes
 

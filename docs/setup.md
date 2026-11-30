@@ -16,13 +16,17 @@ The database trusts a token only if one of the server's **signing keys** signed 
 
 ## 1. Generate the keys
 
-From `packages/senangin_server`:
+The image includes `keys`, which generates them without the Dart SDK. From `packages/senangin_server`, build the image, then run `keys` from it:
 
 ```bash
-dart bin/keys.dart
+podman-compose -f contrib/deployment/compose.yaml build
+podman run --rm --umask 0077 -v ./config/keys:/app/config/keys:z localhost/senangin:latest /app/bin/keys
 ```
 
-It writes a new signing key, a private JSON Web Key, to `config/keys/<id>.json`, and prints a new **API key** and **admin key**.
+It writes a new signing key, a private JSON Web Key, to `config/keys/<id>.json` on the host, and prints a new **API key** and **admin key**. The path it prints, `config/keys/<id>.json`, is the one for `SENANGIN_AUTH_SIGNING_KEYS` [below](#2-configure-the-server).
+
+- **`--umask 0077`** makes the key readable by you only. Without it, every user of the host can read it: `keys` then warns you, and you should `chmod 600` the file.
+- **With the Dart SDK**, `dart bin/keys.dart`, from `packages/senangin_server`, does the same.
 
 - **The signing key** signs the ID tokens. Anyone who has it can sign in as anyone.
 - **The admin key** reads and writes everything, and manages users.

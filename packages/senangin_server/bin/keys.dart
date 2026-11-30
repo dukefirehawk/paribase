@@ -30,11 +30,19 @@ void main(List<String> args) {
   var key = OpenIdSigningKey.generate(keyId: keyId);
   var file = File('$out/$keyId.json');
   file.parent.createSync(recursive: true);
+  // Made readable by its owner only before the key is written to it. The
+  // image of the Containerfile has no `chmod`: the key is then left as the
+  // umask makes it, and the command to run on the host is printed.
+  file.createSync(exclusive: true);
+  var restricted = Platform.isWindows || _restrict(file);
   file.writeAsStringSync(
     const JsonEncoder.withIndent('  ').convert(key.toJson()),
   );
-  if (!Platform.isWindows) {
-    Process.runSync('chmod', ['600', file.path]);
+  if (!restricted) {
+    stderr.writeln(
+      'Could not make ${file.path} readable by its owner only. Run '
+      '`chmod 600 <the file>` where it is stored.\n',
+    );
   }
 
   var apiKey = randomToken(24);
@@ -52,4 +60,18 @@ auth:
 The admin key, to keep out of the repository (SENANGIN_AUTH_ADMIN_KEYS):
 
   $adminKey''');
+}
+
+/// Makes [file] readable and writable by its owner only, with `chmod 600`.
+/// Returns whether it is: without `chmod`, whether the umask made it so, as
+/// `podman run --umask 0077` does.
+bool _restrict(File file) {
+  try {
+    if (Process.runSync('chmod', ['600', file.path]).exitCode == 0) {
+      return true;
+    }
+  } on ProcessException {
+    // No `chmod`, as in the image of the Containerfile.
+  }
+  return file.statSync().mode & 0x3f == 0; // No group or other bits (077).
 }
