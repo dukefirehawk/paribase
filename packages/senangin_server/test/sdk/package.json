@@ -1,9 +1,0 @@
-{
-  "name": "senangin-sdk-tests",
-  "private": true,
-  "description": "Runs the Firebase JS SDK against Senangin's Auth API (test/auth/sdk_test.dart).",
-  "type": "module",
-  "dependencies": {
-    "firebase": "13.3.0"
-  }
-}

@@ -1,13 +1,13 @@
-name: senangin_workspace
+name: paribase_workspace
 
 publish_to: none
 environment:
   sdk: '>=3.13.0 <4.0.0'
 
 workspace:
-  - packages/senangin
-  - packages/senangin_integration_test
-  - packages/senangin_server
+  - packages/paribase
+  - packages/paribase_integration_test
+  - packages/paribase_server
 
 dev_dependencies:
   melos: ^8.9.0

@@ -1,0 +1,98 @@
+# Default server configuration.
+host: 127.0.0.1
+port: 3000
+rethinkdb:
+  host: localhost
+  port: 28015
+  database_name: appdb
+  username: admin
+  password: ""
+  # How long to wait for the database when the server starts.
+  timeout_in_seconds: 30
+
+# The Firebase Realtime Database REST API (docs/api-spec.md), at every path
+# ending in `.json`. Requests are checked against the rules of
+# /.settings/rules.json, with the ID tokens of the Auth API (the `auth`
+# section's signing keys) and its admin keys.
+database:
+  enabled: true
+  # The rules until some are set: `authenticated` (reads and writes by
+  # signed-in users) or `public` (everyone, for development only).
+  default_rules: authenticated
+  # Create a table on the first write under it.
+  auto_create_tables: true
+  # Tables for `dart bin/migrate.dart up` to create, besides those of the
+  # services, as [users, posts]: the tables of the database API, when
+  # `auto_create_tables` is off.
+  tables: []
+  # The largest request body, in bytes.
+  max_body_bytes: 16777216
+
+# The Firebase Auth-compatible API (docs/auth-spec.md). Generate a signing key
+# and keys with `dart bin/keys.dart`, then set `enabled`, `api_keys` and
+# `signing_keys`. Its tables are created by `dart bin/migrate.dart up`.
+auth:
+  enabled: false
+  project_id: paribase
+  # The public URL of the server: the `iss` of ID tokens.
+  issuer: http://localhost:3000
+  api_keys: []
+  # Origins allowed by CORS, for web apps: of the Auth API and of the database
+  # API.
+  allowed_origins: []
+  # Files of private JSON Web Keys; the first one signs. Kept out of the
+  # repository (config/keys/ is ignored). PARIBASE_AUTH_SIGNING_KEYS overrides.
+  signing_keys: []
+  id_token_lifetime_seconds: 3600
+  # password, anonymous, custom_token, email_link
+  sign_in_methods: [password, anonymous]
+  password_min_length: 6
+  # Custom tokens' keys, by their `iss`: hs256_secret (32 bytes or more), or
+  # rs256_public_jwk (a file of a public JSON Web Key).
+  custom_token_keys: {}
+  # PARIBASE_AUTH_ADMIN_KEYS overrides.
+  admin_keys: []
+  # Identity providers users sign in with (docs/auth-spec.md, 5.13): google.com,
+  # github.com, or oidc.<name> of any OpenID Connect provider. A client secret
+  # is only needed for redirect sign-ins, and can be given by
+  # PARIBASE_AUTH_<ID>_CLIENT_SECRET (PARIBASE_AUTH_GOOGLE_COM_CLIENT_SECRET).
+  providers: {}
+  #   google.com:
+  #     client_id: "<web client id>.apps.googleusercontent.com"
+  #     # The client ids of the Android and iOS apps, whose ID tokens are
+  #     # accepted too.
+  #     client_ids: []
+  #   github.com:
+  #     client_id: "<client id>"
+  #   oidc.example:
+  #     issuer: https://login.example.com
+  #     client_id: "<client id>"
+  #     scopes: [groups]
+  rate_limits:
+    sign_in_per_ip_per_minute: 20
+    sign_up_per_ip_per_hour: 20
+    failed_sign_ins_per_email_per_hour: 10
+    send_oob_code_per_email_per_hour: 5
+    send_oob_code_per_ip_per_hour: 20
+    # Behind a proxy, the client's IP is the first of X-Forwarded-For.
+    trust_x_forwarded_for: false
+  # Emails of password resets, email verification and email links. Without a
+  # transport, those endpoints answer OPERATION_NOT_ALLOWED. `log` writes the
+  # emails to the log instead of sending them, for development.
+  email:
+    # transport: smtp
+    # The page that links lead to. Default: <issuer>/auth/action, which the
+    # server serves.
+    # action_url: https://app.example.com/auth/action
+    from: "No Reply<no-reply@example.com>"
+    code_lifetime_minutes: 60
+    smtp:
+      host: localhost
+      port: 587
+      # TLS from the start (port 465); otherwise STARTTLS when offered.
+      ssl: false
+      # Send without TLS if the server does not offer it: local servers only.
+      allow_insecure: false
+      username: ""
+      # PARIBASE_AUTH_SMTP_PASSWORD overrides.
+      password: ""

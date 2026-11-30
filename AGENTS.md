@@ -1,8 +1,8 @@
-# AI Context for Senangin
+# AI Context for PariBase
 
 ## Project Overview
 
-**Senangin** is a self-hosted, real-time storage server powered by RethinkDB. It has two Firebase-compatible APIs, built on the [Angel3](https://github.com/dukefirehawk/angel) framework:
+**PariBase** is a self-hosted, real-time storage server powered by RethinkDB. It has two Firebase-compatible APIs, built on the [Angel3](https://github.com/dukefirehawk/angel) framework:
 
 - a Realtime Database–compatible JSON database API;
 - an Auth-compatible sign-in API, whose ID tokens the database's rules check.
@@ -15,12 +15,12 @@ This repository is a **monorepo** organised as a [Dart pub workspace](https://da
   - **Resolving:** a single `dart pub get` at the root resolves all packages together into one `pubspec.lock`.
   - **New packages** must be added to `workspace:`.
   - **Melos** is configured under the `melos:` key of the same file; there is no `melos.yaml`.
-- **Specifications** (`docs/`): the reference for both APIs. Keep them in step with the implementation, and say there where Senangin differs from Firebase.
+- **Specifications** (`docs/`): the reference for both APIs. Keep them in step with the implementation, and say there where PariBase differs from Firebase.
   - `api-spec.md` specifies the database API. All its phases (1–7) are implemented.
   - `auth-spec.md` specifies the Auth API. All its phases (A–E) are implemented.
 - **Packages** (`packages/`): none are published (`publish_to: none`).
 
-### `senangin_server`
+### `paribase_server`
 
 The Angel3 server.
 
@@ -30,7 +30,7 @@ The Angel3 server.
   - `keys.dart`: generates an Auth signing key into `config/keys/` (git-ignored), and prints an API key and an admin key;
   - `token.dart`: mints a custom token, for development.
 - **Configuration** (`config/`): `default.yaml`, `development.yaml`, `production.yaml`, selected by `ANGEL_ENV`.
-- `lib/senangin_server.dart` configures, in order: configuration and plugins, the starter services, **auth**, **database**, then the routes and static files. Auth and database must come before the static files, which would otherwise answer their paths.
+- `lib/paribase_server.dart` configures, in order: configuration and plugins, the starter services, **auth**, **database**, then the routes and static files. Auth and database must come before the static files, which would otherwise answer their paths.
 - **`lib/src/database/`**: the database API, at every path ending in `.json`.
   - **Requests** (`handler.dart`): `DatabaseApi` handles them, streams included.
   - **Storage** (`store.dart`): `RethinkStore` maps the JSON tree onto RethinkDB. A table per top-level key, and a document `{id, value}` per child.
@@ -53,25 +53,25 @@ The Angel3 server.
   - **Tokens** (`tokens.dart`): ID tokens are RS256, signed by `angel3_oidc_server`'s `OpenIdSigningKey`; custom tokens are verified there too.
   - **Passwords** (`passwords.dart`): Argon2id, hashed in another isolate.
   - **Other files:** `email.dart` (SMTP or log), `providers.dart` (OpenID Connect and GitHub) and `config.dart`.
-- **`lib/testing.dart`**: `SenanginTestServer`, a server of both APIs on a local port for the tests of clients, with keys made for it, cheap password hashing and no rate limits.
+- **`lib/testing.dart`**: `ParibaseTestServer`, a server of both APIs on a local port for the tests of clients, with keys made for it, cheap password hashing and no rate limits.
 - **Services:** `lib/src/services/services.dart` mounts the application's own Angel3 services, served at their path and over `/ws`. There are none: the `sample` service of the template was removed, as services are not covered by the rules or authentication.
 - **Views:** `views/` holds the Jael templates, including `auth/email.jael` and `auth/action.jael`.
-- **Container image:** `Containerfile` builds from the workspace's root (`podman build -f packages/senangin_server/Containerfile .`), as pub resolves the server's dependencies there. It copies the pubspec of every package of the workspace, so add new packages to it. `.containerignore` is at the root. `contrib/deployment/compose.yaml` runs the image with RethinkDB.
+- **Container image:** `Containerfile` builds from the workspace's root (`podman build -f packages/paribase_server/Containerfile .`), as pub resolves the server's dependencies there. It copies the pubspec of every package of the workspace, so add new packages to it. `.containerignore` is at the root. `contrib/deployment/compose.yaml` runs the image with RethinkDB.
 
-### `senangin`
+### `paribase`
 
 The Dart client of both APIs, built on `angel3_client`.
 
-- **API:** `Senangin` gives `auth` (`SenanginAuth`) and `database` (`SenanginDatabase`, `DatabaseReference`, `Query`).
+- **API:** `Paribase` gives `auth` (`ParibaseAuth`) and `database` (`ParibaseDatabase`, `DatabaseReference`, `Query`).
 - **Streams** use server-sent events, or one shared WebSocket (`socket.dart`, the default in browsers), as `database.transport` says.
-- **Tests:** `test/` holds unit tests, which need no server. The client does not depend on `senangin_server`: its tests against a server are in `senangin_integration_test`.
+- **Tests:** `test/` holds unit tests, which need no server. The client does not depend on `paribase_server`: its tests against a server are in `paribase_integration_test`.
 
-### `senangin_integration_test`
+### `paribase_integration_test`
 
-The tests of the `senangin` client against a server, in a package of their own so that the client does not depend on `senangin_server`. It has no `lib/`.
+The tests of the `paribase` client against a server, in a package of their own so that the client does not depend on `paribase_server`. It has no `lib/`.
 
-- **Server:** `test/client_test.dart` starts one in the test process with `SenanginTestServer`, of `senangin_server`'s public `lib/testing.dart`. It does not import `senangin_server`'s `src/`.
-- **Faults:** `HttpProbe`, an HTTP client the tests give `Senangin`, counts token refreshes and makes requests fail as the network or a failing server does.
+- **Server:** `test/client_test.dart` starts one in the test process with `ParibaseTestServer`, of `paribase_server`'s public `lib/testing.dart`. It does not import `paribase_server`'s `src/`.
+- **Faults:** `HttpProbe`, an HTTP client the tests give `Paribase`, counts token refreshes and makes requests fail as the network or a failing server does.
 
 ## Technology Stack & Requirements
 
@@ -86,12 +86,12 @@ The tests of the `senangin` client against a server, in a package of their own s
 
 - **Setup**: Run `dart pub get` at the repository root.
 - **Melos scripts**: `melos run analyze` runs `dart analyze` in every package. `melos run test` runs `dart test` in every package that has a `test/` directory. Use `melos exec -- <command>` for anything else.
-- **Running the server**: from `packages/senangin_server`, run `dart bin/migrate.dart up`, then `dart --observe bin/dev.dart`.
+- **Running the server**: from `packages/paribase_server`, run `dart bin/migrate.dart up`, then `dart --observe bin/dev.dart`.
   - **Working directory:** the server reads `config/`, `views/` and `web/` relative to the current directory.
   - **Environment variables:**
     - `RETHINKDB_HOST`, `RETHINKDB_USERNAME` and `RETHINKDB_PASSWORD` override the `rethinkdb` section.
-    - `SENANGIN_AUTH_SIGNING_KEYS`, `SENANGIN_AUTH_ADMIN_KEYS`, `SENANGIN_AUTH_SMTP_PASSWORD` and `SENANGIN_AUTH_<PROVIDER>_CLIENT_SECRET` hold the Auth API's secrets.
-    - `SENANGIN__<key>__<key>…` override any value of `config/`, with two underscores between the keys (`SENANGIN__AUTH__ENABLED=true` for `auth.enabled`), through `angel3_configuration`'s `envPrefix`. Values are converted to the type of the one they override. Every entry point passes `configurationEnvPrefix` (`lib/src/config/config.dart`) to the loader.
+    - `PARIBASE_AUTH_SIGNING_KEYS`, `PARIBASE_AUTH_ADMIN_KEYS`, `PARIBASE_AUTH_SMTP_PASSWORD` and `PARIBASE_AUTH_<PROVIDER>_CLIENT_SECRET` hold the Auth API's secrets.
+    - `PARIBASE__<key>__<key>…` override any value of `config/`, with two underscores between the keys (`PARIBASE__AUTH__ENABLED=true` for `auth.enabled`), through `angel3_configuration`'s `envPrefix`. Values are converted to the type of the one they override. Every entry point passes `configurationEnvPrefix` (`lib/src/config/config.dart`) to the loader.
   - **The database API** is on only in `development.yaml` (`database.enabled`), where `default_rules: public` lets requests without tokens through until rules are set.
   - **The Auth API** is off by default (`auth.enabled`): `bin/keys.dart` prints what to configure.
 - **Configuration sections**:

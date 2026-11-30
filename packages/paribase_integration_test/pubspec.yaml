@@ -1,0 +1,14 @@
+name: paribase_integration_test
+description: Tests of the paribase client against a PariBase server
+publish_to: none
+resolution: workspace
+environment:
+  sdk: '>=3.13.0 <4.0.0'
+dev_dependencies:
+  angel3_client: ^10.0.1
+  async: ^2.13.1
+  http: ^1.6.0
+  lints: ^6.0.0
+  paribase: ^1.0.0
+  paribase_server: ^1.0.0
+  test: ^1.31.0

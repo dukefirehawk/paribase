@@ -1,20 +1,20 @@
 # Firebase-compatible APIs
 
-Senangin serves two Firebase APIs with the same paths, request bodies and responses as Firebase. A client written against them works with Senangin once its base URL is changed:
+PariBase serves two Firebase APIs with the same paths, request bodies and responses as Firebase. A client written against them works with PariBase once its base URL is changed:
 
 | API | Firebase equivalent | Specification |
 | --- | --- | --- |
 | [Realtime Database REST API](#1-realtime-database-rest-api) | [Firebase Realtime Database REST API](https://firebase.google.com/docs/reference/rest/database) | [api-spec.md](api-spec.md) |
 | [Auth API](#2-auth-api) | [Firebase Authentication REST API](https://firebase.google.com/docs/reference/rest/auth) (Identity Toolkit and Secure Token) | [auth-spec.md](auth-spec.md) |
 
-This page lists what is supported. The specifications describe each call in full, and their **Differences from Firebase** sections list where Senangin behaves differently.
+This page lists what is supported. The specifications describe each call in full, and their **Differences from Firebase** sections list where PariBase behaves differently.
 
-Both APIs are off by default. Turn them on in `config/` or with the environment overrides of [contrib/deployment](../packages/senangin_server/contrib/deployment/README.md#overriding-config):
+Both APIs are off by default. Turn them on in `config/` or with the environment overrides of [contrib/deployment](../packages/paribase_server/contrib/deployment/README.md#overriding-config):
 
 | API | Setting | Override |
 | --- | --- | --- |
-| Realtime Database | `database.enabled: true` | `SENANGIN__DATABASE__ENABLED=true` |
-| Auth | `auth.enabled: true`, with `api_keys`, `issuer` and `signing_keys` | `SENANGIN__AUTH__ENABLED=true`, … |
+| Realtime Database | `database.enabled: true` | `PARIBASE__DATABASE__ENABLED=true` |
+| Auth | `auth.enabled: true`, with `api_keys`, `issuer` and `signing_keys` | `PARIBASE__AUTH__ENABLED=true`, … |
 
 The examples use `http://localhost:3000` as the base URL.
 
@@ -24,7 +24,7 @@ Every path of the database ends in `.json`, as in Firebase: `https://<project>.f
 
 ### 1.1 Methods
 
-| Method | Firebase | Senangin | Notes |
+| Method | Firebase | PariBase | Notes |
 | --- | --- | --- | --- |
 | `GET` | Read | ✅ | |
 | `PUT` | Write | ✅ | Not at the root (`405`) |
@@ -35,7 +35,7 @@ Every path of the database ends in `.json`, as in Firebase: `https://<project>.f
 
 ### 1.2 Query parameters
 
-| Parameter | Senangin | Notes |
+| Parameter | PariBase | Notes |
 | --- | --- | --- |
 | `auth`, `access_token` | ✅ | An ID token of the [Auth API](#2-auth-api). `Authorization: Bearer <ID token>` works too. |
 | `print=pretty`, `print=silent` | ✅ | |
@@ -57,7 +57,7 @@ curl -G 'http://localhost:3000/users.json' \
 
 ### 1.3 Conditional requests
 
-| Header | Senangin |
+| Header | PariBase |
 | --- | --- |
 | `X-Firebase-ETag: true` on a request, `ETag` on the response | ✅ |
 | `if-match: <etag>` on a `PUT` or `DELETE`, with `412` and the current value when it does not match | ✅ |
@@ -65,7 +65,7 @@ curl -G 'http://localhost:3000/users.json' \
 
 ### 1.4 Server values
 
-| Value | Senangin |
+| Value | PariBase |
 | --- | --- |
 | `{".sv": "timestamp"}` | ✅ |
 | `{".sv": {"increment": n}}` | ✅ |
@@ -74,7 +74,7 @@ curl -G 'http://localhost:3000/users.json' \
 
 `GET` with `Accept: text/event-stream` opens a server-sent events stream, as in Firebase:
 
-| Event | Senangin |
+| Event | PariBase |
 | --- | --- |
 | `put` | ✅ |
 | `patch` | Not sent: every change is a `put` |
@@ -92,7 +92,7 @@ curl -N -H 'Accept: text/event-stream' 'http://localhost:3000/users.json'
 
 Rules are read and written at `/.settings/rules.json`, as in Firebase, with an admin key (`Authorization: Bearer <admin key>`) instead of a Firebase secret. Until rules are set, `database.default_rules` applies: `authenticated` (the default) or `public`.
 
-| Rule feature | Senangin |
+| Rule feature | PariBase |
 | --- | --- |
 | `.read`, `.write`, `.validate` | ✅ |
 | `$` wildcards | ✅ |
@@ -107,7 +107,7 @@ See [api-spec.md, 8.2](api-spec.md#82-rules) for the supported subset.
 ### 1.7 Not supported
 
 - Priorities (`.priority`, `orderBy="$priority"`)
-- The Firebase Realtime Database SDKs' WebSocket protocol, so the Firebase database SDKs cannot connect. Use the REST API, or the [`senangin`](../packages/senangin/README.md) Dart client.
+- The Firebase Realtime Database SDKs' WebSocket protocol, so the Firebase database SDKs cannot connect. Use the REST API, or the [`paribase`](../packages/paribase/README.md) Dart client.
 - Atomic multi-document writes: each document is written atomically, but a `PATCH` of several documents is not.
 - Table keys (the first segment of a path) are limited to `[A-Za-z0-9_]`, up to 64 characters, and must not start with `_`.
 
@@ -132,7 +132,7 @@ For other platforms, use `useAuthEmulator(host, port)` or the platform's equival
 
 ### 2.1 Identity Toolkit endpoints
 
-| Endpoint | Firebase SDK calls | Senangin |
+| Endpoint | Firebase SDK calls | PariBase |
 | --- | --- | --- |
 | `accounts:signUp` | `createUserWithEmailAndPassword`, `signInAnonymously`, `linkWithCredential` (email and password) | ✅ |
 | `accounts:signInWithPassword` | `signInWithEmailAndPassword` | ✅ |
@@ -148,7 +148,7 @@ For other platforms, use `useAuthEmulator(host, port)` or the platform's equival
 
 ### 2.2 Secure Token endpoint
 
-| Endpoint | Firebase SDK calls | Senangin |
+| Endpoint | Firebase SDK calls | PariBase |
 | --- | --- | --- |
 | `securetoken.googleapis.com/v1/token` (`grant_type=refresh_token`) | Refreshing the ID token (`getIdToken`) | ✅ |
 
@@ -156,7 +156,7 @@ For other platforms, use `useAuthEmulator(host, port)` or the platform's equival
 
 With `Authorization: Bearer <admin key>`, where the key is one of `auth.admin_keys`, the endpoints above take a `localId` instead of an `idToken`. They are also served under Firebase's admin paths, `/identitytoolkit.googleapis.com/v1/projects/<project_id>/accounts:<method>`.
 
-| Endpoint | Firebase Admin SDK equivalent | Senangin |
+| Endpoint | Firebase Admin SDK equivalent | PariBase |
 | --- | --- | --- |
 | `accounts:signUp` | `createUser` | ✅ |
 | `accounts:lookup` | `getUser`, `getUserByEmail`, `getUsers` | ✅ |
@@ -165,28 +165,28 @@ With `Authorization: Bearer <admin key>`, where the key is one of `auth.admin_ke
 | `accounts:batchGet` | `listUsers` | ✅ |
 | `accounts:sendOobCode` with `returnOobLink: true` | `generatePasswordResetLink`, `generateEmailVerificationLink`, `generateSignInWithEmailLink` | ✅ |
 
-The Firebase Admin SDKs themselves cannot be used: in emulator mode they authenticate with `Bearer owner`, which Senangin refuses. Call these endpoints over REST with an admin key.
+The Firebase Admin SDKs themselves cannot be used: in emulator mode they authenticate with `Bearer owner`, which PariBase refuses. Call these endpoints over REST with an admin key.
 
 ### 2.4 Tokens
 
-- ID tokens have Firebase's claims (`sub`, `aud`, `iss`, `firebase.sign_in_provider`, `firebase.identities`, custom claims), but are signed with Senangin's keys, and their `iss` is `auth.issuer`.
-- Firebase's `verifyIdToken` does not accept them. Verify them with Senangin's public keys at `GET /.well-known/jwks.json`.
+- ID tokens have Firebase's claims (`sub`, `aud`, `iss`, `firebase.sign_in_provider`, `firebase.identities`, custom claims), but are signed with PariBase's keys, and their `iss` is `auth.issuer`.
+- Firebase's `verifyIdToken` does not accept them. Verify them with PariBase's public keys at `GET /.well-known/jwks.json`.
 
 ### 2.5 Not supported
 
-- `signInWithPopup` and `signInWithRedirect` of the web SDK, which need Firebase's hosted `/__/auth/handler` page. Senangin can run the redirect itself; see [auth-spec.md, 5.13](auth-spec.md#513-identity-providers).
+- `signInWithPopup` and `signInWithRedirect` of the web SDK, which need Firebase's hosted `/__/auth/handler` page. PariBase can run the redirect itself; see [auth-spec.md, 5.13](auth-spec.md#513-identity-providers).
 - Identity providers other than Google, GitHub and OpenID Connect (Apple, Facebook, Twitter, Microsoft's non-OpenID flows, …), and SAML
 - Phone sign-in and multi-factor authentication
 - Tenants, session cookies, and user import and export
 - reCAPTCHA and blocking functions
 
-## 3. Senangin's own APIs
+## 3. PariBase's own APIs
 
 These have no Firebase equivalent:
 
 | Path | What |
 | --- | --- |
-| `GET /.streams` (WebSocket) | Many database streams over one WebSocket, with Senangin's own protocol ([api-spec.md, 7.2](api-spec.md#72-streams-over-a-websocket)) |
+| `GET /.streams` (WebSocket) | Many database streams over one WebSocket, with PariBase's own protocol ([api-spec.md, 7.2](api-spec.md#72-streams-over-a-websocket)) |
 | `GET /.well-known/jwks.json` | The public keys of the ID tokens |
 | `/auth/action` | The page that the links in emails open: password reset, email verification, email sign-in |
 | `/ws` | Angel3's WebSocket transport, for services that you add to the server. It serves none by default. |
