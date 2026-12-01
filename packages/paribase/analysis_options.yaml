@@ -1,1 +1,7 @@
 include: package:lints/recommended.yaml
+
+linter:
+  rules:
+    # A published package: document every public member, for pub.dev and
+    # the API reference of `dart doc`.
+    - public_member_api_docs

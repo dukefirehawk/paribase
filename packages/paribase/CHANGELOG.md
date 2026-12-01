@@ -1,5 +1,11 @@
 # Change Log
 
+## 1.0.1
+
+### Fixes in 1.0.1
+
+* **Docs:** Documentation of every public member of the API, for the API reference: the fields of `ParibaseUser`, `Session` and `ActionCodeInfo`, the sign-in and email action methods of `ParibaseAuth` and the errors they throw, the methods of `Query`, and `DatabaseEvent`. The `public_member_api_docs` lint keeps it complete.
+
 ## 1.0.0
 
 ### New in 1.0.0

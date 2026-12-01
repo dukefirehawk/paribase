@@ -28,9 +28,19 @@ class Paribase {
   /// signed-in user. Keep it out of client apps.
   final String? adminKey;
 
+  /// The Firebase Auth–compatible API: sign-in, and the signed-in user.
   late final ParibaseAuth auth;
+
+  /// The Firebase Realtime Database–compatible API, as the user that [auth]
+  /// signed in, or as an admin with [adminKey].
   late final ParibaseDatabase database;
 
+  /// A client of the server that [client] connects to, with the [apiKey] of
+  /// its Auth API.
+  ///
+  /// [sessionStorage] keeps the signed-in user's session across restarts
+  /// (see [ParibaseAuth.restore]); it is kept in memory without one. An ID
+  /// token is refreshed [refreshMargin] before it expires.
   Paribase(
     this.client, {
     required this.apiKey,
@@ -47,6 +57,7 @@ class Paribase {
   }
 
   /// A client of the server at [baseUrl], over `angel3_client`'s REST client.
+  /// See [Paribase.new] for the others.
   factory Paribase.connect(
     String baseUrl, {
     required String apiKey,
@@ -72,9 +83,13 @@ class Paribase {
         : resolved.replace(queryParameters: query);
   }
 
+  /// Sends [request] with [client], as is: the caller adds the headers of
+  /// authorization.
   Future<http.StreamedResponse> send(http.BaseRequest request) =>
       client.send(request);
 
+  /// Closes the streams of [database], [ParibaseAuth.userChanges], and
+  /// [client]. The client cannot be used afterwards.
   Future<void> close() async {
     await database.dispose();
     await auth.dispose();

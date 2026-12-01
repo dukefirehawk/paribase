@@ -1,6 +1,6 @@
 # PariBase
 
-[![PariBase](../../assets/branding/paribase_logo.jpeg)](https://github.com/dukefirehawk/paribase)
+[![PariBase](../../assets/branding/paribase_logo-3.png)](https://github.com/dukefirehawk/paribase)
 
 ![Pub Version (including pre-releases)](https://img.shields.io/pub/v/paribase?include_prereleases)
 [![Discord](https://img.shields.io/discord/1060322353214660698)](https://discord.gg/3X6bxTUdCM)
