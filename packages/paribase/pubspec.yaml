@@ -1,6 +1,9 @@
 name: paribase
 version: 1.0.0
 description: Dart client of the PariBase server's database and Auth APIs
+homepage: https://github.com/dukefirehawk/paribase
+repository: https://github.com/dukefirehawk/paribase/tree/main/packages/paribase
+issue_tracker: https://github.com/dukefirehawk/paribase/issues
 
 resolution: workspace
 environment:
