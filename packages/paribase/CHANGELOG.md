@@ -1,5 +1,11 @@
 # Change Log
 
+## 1.0.2
+
+### Fixes in 1.0.2
+
+* **Docs:** Missing logo.
+
 ## 1.0.1
 
 ### Fixes in 1.0.1
