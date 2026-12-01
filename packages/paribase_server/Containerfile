@@ -4,6 +4,13 @@
 # build from there:
 #
 #   podman build -f packages/paribase_server/Containerfile -t paribase .
+#
+# To version the image, tag it and pass the version, which is recorded in the
+# image's labels and in PARIBASE_VERSION:
+#
+#   VERSION=$(sed -n 's/^version: //p' packages/paribase_server/pubspec.yaml)
+#   podman build -f packages/paribase_server/Containerfile \
+#     --build-arg VERSION=$VERSION -t paribase:$VERSION -t paribase:latest .
 
 # Compile with the Dart SDK.
 FROM docker.io/library/dart:stable AS build
@@ -44,8 +51,15 @@ COPY --from=build ${SERVER}/config /app/config
 COPY --from=build ${SERVER}/views /app/views
 COPY --from=build ${SERVER}/web /app/web
 
+# The version of the image, `dev` unless given with --build-arg VERSION=….
+# Declared last, so that changing it does not rebuild the layers above.
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="paribase" \
+      org.opencontainers.image.version="${VERSION}"
+
 WORKDIR /app
-ENV ANGEL_ENV=production
+ENV ANGEL_ENV=production \
+    PARIBASE_VERSION=${VERSION}
 EXPOSE 3000
 # Use -j to set the number of isolates, as -j 4.
 # -p and -a override the host and port of config/: the server listens on

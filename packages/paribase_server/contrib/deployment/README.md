@@ -41,6 +41,7 @@ Set these in the environment, or in a `.env` file in this folder:
 | --- | --- | --- |
 | `PARIBASE__RETHINKDB__PASSWORD`, or `DB_PASSWORD` | `App1970#` | The password of RethinkDB's `admin` user |
 | `APP_PORT` | `3000` | The host port of the server |
+| `PARIBASE_VERSION` | `latest` | The tag of the image `localhost/paribase`, which `--build` builds and both `migrate` and `server` run. It is also recorded in the image's `org.opencontainers.image.version` label |
 
 `rethinkdb` sets the password on its first start only. To change it afterwards, delete the data with `down -v`, or change it in the database.
 

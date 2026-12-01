@@ -74,10 +74,14 @@ services:
     # of `bin/migrate.dart`, and runs them in a `scratch` image. It builds from
     # the root of the pub workspace, where pub resolves the server's
     # dependencies.
+    # PARIBASE_VERSION tags the image and is recorded in it; `latest` unless
+    # it is set, as PARIBASE_VERSION=1.0.0.
     build:
       context: ../../../..
       dockerfile: packages/paribase_server/Containerfile
-    image: localhost/paribase:latest
+      args:
+        VERSION: ${PARIBASE_VERSION:-latest}
+    image: localhost/paribase:${PARIBASE_VERSION:-latest}
     command: ["/app/bin/migrate", "up"]
     environment:
       <<: [*database-env, *config-env]
@@ -94,7 +98,7 @@ services:
   server:
     # The server, at ANGEL_ENV=production, of the image `migrate` builds. It
     # serves the pages and the files of `web/`, which the image includes.
-    image: localhost/paribase:latest
+    image: localhost/paribase:${PARIBASE_VERSION:-latest}
     environment:
       <<: [*database-env, *config-env]
       ANGEL_ENV: production
