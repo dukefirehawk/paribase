@@ -1,5 +1,11 @@
 # Change Log
 
+## 1.0.1
+
+### Fixes in 1.0.1
+
+* **Docs:** The README's logo
+
 ## 1.0.0
 
 ### New in 1.0.0
