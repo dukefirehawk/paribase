@@ -8,11 +8,23 @@ import 'paribase.dart';
 
 /// A signed-in user, as the Auth API's `accounts:lookup` returns it.
 class ParibaseUser {
+  /// The user's ID, as `auth.uid` in the database's rules.
   final String uid;
+
+  /// The email, or `null` for a user without one, as an anonymous user.
   final String? email;
+
+  /// Whether the user followed the link of [ParibaseAuth.sendEmailVerification]
+  /// (or of a provider that verified the email).
   final bool emailVerified;
+
+  /// The name to show, of [ParibaseAuth.updateProfile], or `null`.
   final String? displayName;
+
+  /// The URL of the user's photo, of [ParibaseAuth.updateProfile], or `null`.
   final String? photoUrl;
+
+  /// Whether an admin disabled the user, who then cannot sign in.
   final bool disabled;
 
   /// The providers the user signs in with: `password`, `google.com`, …
@@ -21,6 +33,7 @@ class ParibaseUser {
   /// The custom claims an admin set.
   final Map<String, Object?> customClaims;
 
+  /// A user of [uid].
   const ParibaseUser({
     required this.uid,
     this.email,
@@ -35,6 +48,7 @@ class ParibaseUser {
   /// Whether the user has no email and no provider: an anonymous user.
   bool get isAnonymous => email == null && providerIds.isEmpty;
 
+  /// The user of an entry of `users` in the response of `accounts:lookup`.
   factory ParibaseUser.fromLookup(Map json) {
     var attributes = json['customAttributes'];
     return ParibaseUser(
@@ -60,11 +74,19 @@ class ParibaseUser {
 
 /// The tokens of a signed-in user.
 class Session {
+  /// The ID of the signed-in user.
   final String uid;
+
+  /// The ID token, a JWT that requests carry as `Authorization: Bearer …`.
   final String idToken;
+
+  /// The token that gets a new [idToken]. Keep it secret.
   final String refreshToken;
+
+  /// When [idToken] expires.
   final DateTime expiresAt;
 
+  /// The session of [uid].
   const Session({
     required this.uid,
     required this.idToken,
@@ -72,6 +94,8 @@ class Session {
     required this.expiresAt,
   });
 
+  /// The session as JSON, for a [SessionStorage]; [Session.fromJson] reads
+  /// it back.
   Map<String, Object?> toJson() => {
     'uid': uid,
     'idToken': idToken,
@@ -79,6 +103,7 @@ class Session {
     'expiresAt': expiresAt.millisecondsSinceEpoch,
   };
 
+  /// The session of [toJson].
   factory Session.fromJson(Map json) => Session(
     uid: json['uid'] as String,
     idToken: json['idToken'] as String,
@@ -90,6 +115,7 @@ class Session {
 /// Keeps the session across restarts of the app, as in a file or Flutter's
 /// secure storage. The session holds a refresh token: keep it secret.
 abstract class SessionStorage {
+  /// The session last saved, or `null` if there is none.
   Future<String?> load();
 
   /// Saves [session], or deletes it for `null`.
@@ -98,6 +124,7 @@ abstract class SessionStorage {
 
 /// A [SessionStorage] in memory.
 class MemorySessionStorage implements SessionStorage {
+  /// The session saved, or `null`.
   String? session;
 
   @override
@@ -113,9 +140,15 @@ class ActionCodeInfo {
   /// `PASSWORD_RESET`, `VERIFY_EMAIL`, `VERIFY_AND_CHANGE_EMAIL` or
   /// `EMAIL_SIGNIN`.
   final String operation;
+
+  /// The email the code was sent to.
   final String email;
+
+  /// The email that a `VERIFY_AND_CHANGE_EMAIL` code changes [email] to, or
+  /// `null`.
   final String? newEmail;
 
+  /// What a code of [operation], sent to [email], is for.
   const ActionCodeInfo(this.operation, this.email, [this.newEmail]);
 }
 
@@ -127,6 +160,7 @@ class ProviderSignIn {
   /// What the provider returned of the user.
   final Map<String, Object?> rawUserInfo;
 
+  /// The result of a sign-in that made a new user if [isNewUser].
   const ProviderSignIn({required this.isNewUser, required this.rawUserInfo});
 }
 
@@ -147,6 +181,9 @@ class ParibaseAuth {
   ({Session session, Future<void> done})? _refreshing;
   final _changes = StreamController<ParibaseUser?>.broadcast();
 
+  /// The Auth API of [Paribase.auth]: use that one rather than another.
+  ///
+  /// [storage] keeps the session, in memory without one.
   ParibaseAuth(
     this._paribase, {
     SessionStorage? storage,
@@ -187,6 +224,12 @@ class ParibaseAuth {
 
   // ------------------------------------------------------------- Sign-in
 
+  /// Makes a user of [email] and [password], and signs it in. If an
+  /// anonymous user is signed in, it is replaced: use [linkWithPassword] to
+  /// keep it instead.
+  ///
+  /// Throws an [AuthException] of `EMAIL_EXISTS` if the email is another
+  /// user's, or of `WEAK_PASSWORD`.
   Future<ParibaseUser> signUp(
     String email,
     String password, {
@@ -200,9 +243,16 @@ class ParibaseAuth {
     }),
   );
 
+  /// Makes a user without an email, and signs it in. [linkWithPassword] or
+  /// [signInWithCredential] with `link` keeps it, with a way to sign in
+  /// again.
   Future<ParibaseUser> signInAnonymously() async =>
       _signedIn(await _call('signUp', {'returnSecureToken': true}));
 
+  /// Signs in the user of [email] and [password].
+  ///
+  /// Throws an [AuthException] of `INVALID_LOGIN_CREDENTIALS` if there is
+  /// none, or of `USER_DISABLED`.
   Future<ParibaseUser> signInWithPassword(
     String email,
     String password,
@@ -287,6 +337,8 @@ class ParibaseAuth {
 
   // ---------------------------------------------------------- Email codes
 
+  /// Sends a link to [email] to reset its password, for
+  /// [confirmPasswordReset]. Once done, the link leads to [continueUrl].
   Future<void> sendPasswordResetEmail(String email, {String? continueUrl}) =>
       _call('sendOobCode', {
         'requestType': 'PASSWORD_RESET',
@@ -294,6 +346,9 @@ class ParibaseAuth {
         'continueUrl': ?continueUrl,
       });
 
+  /// Sends a link to the signed-in user's email, whose code
+  /// [applyActionCode] applies, to verify it. Once done, the link leads to
+  /// [continueUrl].
   Future<void> sendEmailVerification({String? continueUrl}) async =>
       _call('sendOobCode', {
         'requestType': 'VERIFY_EMAIL',
@@ -313,11 +368,18 @@ class ParibaseAuth {
     'continueUrl': ?continueUrl,
   });
 
+  /// Sends a link to [email] that signs it in, with
+  /// [signInWithEmailLink]. The link leads to [continueUrl], which the app
+  /// should handle.
   Future<void> sendSignInLinkToEmail(String email, String continueUrl) => _call(
     'sendOobCode',
     {'requestType': 'EMAIL_SIGNIN', 'email': email, 'continueUrl': continueUrl},
   );
 
+  /// What the email action [code] is for, without using it.
+  ///
+  /// Throws an [AuthException] of `INVALID_OOB_CODE` or `EXPIRED_OOB_CODE`
+  /// if it cannot be used.
   Future<ActionCodeInfo> checkActionCode(String code) async {
     var response = await _call('resetPassword', {'oobCode': code});
     return ActionCodeInfo(
@@ -327,6 +389,8 @@ class ParibaseAuth {
     );
   }
 
+  /// Sets the password to [newPassword], with the [code] of the link of
+  /// [sendPasswordResetEmail].
   Future<void> confirmPasswordReset(String code, String newPassword) =>
       _call('resetPassword', {'oobCode': code, 'newPassword': newPassword});
 
@@ -346,6 +410,9 @@ class ParibaseAuth {
     return _setUser(ParibaseUser.fromLookup(users.single as Map));
   }
 
+  /// Changes the signed-in user's [displayName] and [photoUrl], or deletes
+  /// them with [deleteDisplayName] and [deletePhotoUrl]; those left out are
+  /// kept. Returns the user as changed.
   Future<ParibaseUser> updateProfile({
     String? displayName,
     String? photoUrl,
@@ -536,5 +603,6 @@ class ParibaseAuth {
     return AuthException(statusCode, message);
   }
 
+  /// Closes [userChanges]. [Paribase.close] calls it.
   Future<void> dispose() => _changes.close();
 }

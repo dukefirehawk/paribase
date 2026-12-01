@@ -27,6 +27,7 @@ abstract final class ServerValue {
 /// Returned by the handler of [DatabaseReference.runTransaction] to leave the
 /// value as it is.
 abstract final class Transaction {
+  /// Returned by the handler to end the transaction without writing.
   static const abort = _Abort();
 }
 
@@ -42,9 +43,16 @@ typedef ValueWithETag = ({Object? value, String etag});
 class DatabaseEvent {
   /// `put`, or `patch`.
   final String type;
+
+  /// Where [data] is, relative to the path of the stream: `/` for the whole
+  /// value.
   final String path;
+
+  /// For a `put`, the value at [path], or `null` if it was deleted. For a
+  /// `patch`, a map of the children of [path] it replaces, by path.
   final Object? data;
 
+  /// An event of [type], of [data] at [path].
   const DatabaseEvent(this.type, this.path, this.data);
 
   @override
@@ -77,8 +85,11 @@ class ParibaseDatabase {
   /// How many WebSocket connections the streams opened, for tests.
   int get socketConnectionsOpened => _socket.connectionsOpened;
 
+  /// The database API of [Paribase.database]: use that one rather than
+  /// another.
   ParibaseDatabase(this._paribase);
 
+  /// Closes the WebSocket of the streams. [Paribase.close] calls it.
   Future<void> dispose() => _socket.dispose();
 
   /// The reference of [path], as `users/alice`, or of the root.
@@ -146,16 +157,36 @@ class Query {
   Query _with(String name, Object? value) =>
       Query._(_database, _keys, {..._parameters, name: jsonEncode(value)});
 
+  /// Orders the children by their value at [path], as `age` or
+  /// `address/city`. Unlike Firebase, it needs no `.indexOn` rule.
   Query orderByChild(String path) => _with('orderBy', path);
+
+  /// Orders the children by their keys.
   Query orderByKey() => _with('orderBy', r'$key');
+
+  /// Orders the children by their values.
   Query orderByValue() => _with('orderBy', r'$value');
+
+  /// Keeps the children from [value] on, in the order of the query.
   Query startAt(Object? value) => _with('startAt', value);
+
+  /// Keeps the children after [value], in the order of the query.
   Query startAfter(Object? value) => _with('startAfter', value);
+
+  /// Keeps the children up to [value], in the order of the query.
   Query endAt(Object? value) => _with('endAt', value);
+
+  /// Keeps the children before [value], in the order of the query.
   Query endBefore(Object? value) => _with('endBefore', value);
+
+  /// Keeps the children equal to [value], in the order of the query.
   Query equalTo(Object? value) => _with('equalTo', value);
+
+  /// Keeps the first [limit] children, in the order of the query.
   Query limitToFirst(int limit) =>
       Query._(_database, _keys, {..._parameters, 'limitToFirst': '$limit'});
+
+  /// Keeps the last [limit] children, in the order of the query.
   Query limitToLast(int limit) =>
       Query._(_database, _keys, {..._parameters, 'limitToLast': '$limit'});
 
@@ -175,12 +206,15 @@ class DatabaseReference extends Query {
   /// The path, as `/users/alice`.
   String get path => '/${_keys.join('/')}';
 
+  /// The reference of the parent, or `null` at the root.
   DatabaseReference? get parent => _keys.isEmpty
       ? null
       : DatabaseReference._(_database, _keys.sublist(0, _keys.length - 1));
 
+  /// The reference of the root of the database.
   DatabaseReference get root => DatabaseReference._(_database, const []);
 
+  /// The reference of [path] below this one, as `name` or `address/city`.
   DatabaseReference child(String path) =>
       DatabaseReference._(_database, [..._keys, ...keysOf(path)]);
 
