@@ -1,5 +1,11 @@
 # Change Log
 
+## 1.0.3
+
+### New in 1.0.3
+
+* **Example:** `example/paribase_example.dart`, a tour of the client against a server: anonymous sign-in, `set`, `update`, `push`, a query, a transaction and an `onValue` stream. Its header lists the server's settings it needs.
+
 ## 1.0.2
 
 ### Fixes in 1.0.2
