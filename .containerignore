@@ -1,5 +1,5 @@
 # The build context is the workspace's root (see
-# packages/senangin_server/Containerfile): send only what the build needs.
+# packages/paribase_server/Containerfile): send only what the build needs.
 **/.dart_tool
 **/.idea
 **/.vscode
@@ -13,8 +13,8 @@
 **/test/
 pubspec.lock
 docs/
-packages/senangin_server/contrib/
+packages/paribase_server/contrib/
 .env*
 
 # Secrets.
-packages/senangin_server/config/keys/
+packages/paribase_server/config/keys/

@@ -1,0 +1,77 @@
+# Builds a native executable of the server, then runs it in a minimal image.
+# Build and run it with Podman; see README.md. The server is a package of a
+# pub workspace, which resolves its dependencies at the workspace's root, so
+# build from there:
+#
+#   podman build -f packages/paribase_server/Containerfile -t paribase .
+#
+# To version the image, tag it and pass the version, which is recorded in the
+# image's labels and in PARIBASE_VERSION:
+#
+#   VERSION=$(sed -n 's/^version: //p' packages/paribase_server/pubspec.yaml)
+#   podman build -f packages/paribase_server/Containerfile \
+#     --build-arg VERSION=$VERSION -t paribase:$VERSION -t paribase:latest .
+
+# Compile with the Dart SDK.
+FROM docker.io/library/dart:stable AS build
+
+WORKDIR /src
+# The pubspecs of the workspace and of all its packages, as pub resolves them
+# together: the dependencies are fetched again only when one changes. Add new
+# packages of the workspace here.
+COPY pubspec.yaml ./
+COPY packages/paribase/pubspec.yaml packages/paribase/
+COPY packages/paribase_integration_test/pubspec.yaml packages/paribase_integration_test/
+COPY packages/paribase_server/pubspec.yaml packages/paribase_server/
+RUN dart pub get
+
+COPY . .
+RUN dart pub get --offline
+WORKDIR /src/packages/paribase_server
+# The generated sources are part of the project; to rebuild them here instead:
+# RUN dart run build_runner build --delete-conflicting-outputs
+RUN dart compile exe bin/prod.dart -o bin/server
+RUN dart compile exe bin/migrate.dart -o bin/migrate
+# Tools of the Auth API: `keys` generates its keys, and `token` mints custom
+# tokens, so that they can be run without the Dart SDK (see the README of
+# contrib/deployment).
+RUN dart compile exe bin/keys.dart -o bin/keys
+RUN dart compile exe bin/token.dart -o bin/token
+
+# Run with only what the server needs: the Dart runtime's libraries, the
+# executable, and the files it reads.
+FROM scratch
+ARG SERVER=/src/packages/paribase_server
+COPY --from=build /runtime/ /
+COPY --from=build ${SERVER}/bin/server /app/bin/server
+COPY --from=build ${SERVER}/bin/migrate /app/bin/migrate
+COPY --from=build ${SERVER}/bin/keys /app/bin/keys
+COPY --from=build ${SERVER}/bin/token /app/bin/token
+COPY --from=build ${SERVER}/config /app/config
+COPY --from=build ${SERVER}/views /app/views
+COPY --from=build ${SERVER}/web /app/web
+
+# The version of the image, `dev` unless given with --build-arg VERSION=….
+# Declared last, so that changing it does not rebuild the layers above.
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="paribase" \
+      org.opencontainers.image.version="${VERSION}"
+
+WORKDIR /app
+ENV ANGEL_ENV=production \
+    PARIBASE_VERSION=${VERSION}
+EXPOSE 3000
+# Use -j to set the number of isolates, as -j 4.
+# -p and -a override the host and port of config/: the server listens on
+# every interface of the container, on the port EXPOSEd above.
+CMD ["/app/bin/server", "-p", "3000", "-a", "0.0.0.0"]
+
+# Run the migrations with the image, as:
+# podman run --rm -e RETHINKDB_HOST=host.containers.internal <image> /app/bin/migrate up
+#
+# Generate the keys of the Auth API into config/keys/ on the host, which
+# compose mounts into the server:
+# podman run --rm --umask 0077 -v ./config/keys:/app/config/keys:z <image> /app/bin/keys
+#
+# Mint a custom token, with an hs256_secret of auth.custom_token_keys:
+# podman run --rm -e PARIBASE__AUTH__CUSTOM_TOKEN_KEYS='{backend: {hs256_secret: …}}' <image> /app/bin/token --uid alice

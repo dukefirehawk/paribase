@@ -29,4 +29,4 @@ doc/api/
 .flutter-plugins-dependencies
 
 # Secret keys of the Auth API, as bin/keys.dart writes them.
-packages/senangin_server/config/keys/
+packages/paribase_server/config/keys/

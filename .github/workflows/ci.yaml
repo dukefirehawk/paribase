@@ -23,7 +23,7 @@ jobs:
       - run: dart pub get
       - run: dart analyze
       - run: dart test
-        working-directory: packages/senangin_server
+        working-directory: packages/paribase_server
 
   image:
     needs: test
@@ -50,9 +50,13 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           # The workspace's root, as pub resolves the server's dependencies
-          # there (see packages/senangin_server/Containerfile).
+          # there (see packages/paribase_server/Containerfile).
           context: .
-          file: packages/senangin_server/Containerfile
+          file: packages/paribase_server/Containerfile
+          # The image's version, in its PARIBASE_VERSION: 1.0.0 for the tag
+          # v1.0.0, or the branch's name, as main.
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

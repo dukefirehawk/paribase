@@ -1,10 +1,10 @@
-# Senangin Auth API Specification
+# PariBase Auth API Specification
 
-Status: **Draft**. Phases A to E of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/auth/`); the endpoints of later phases answer `OPERATION_NOT_ALLOWED`.
+Status: **Draft**. Phases A to E of the [implementation phases](#12-implementation-phases) are implemented in `paribase_server` (`lib/src/auth/`); the endpoints of later phases answer `OPERATION_NOT_ALLOWED`.
 
-Senangin serves a self-hosted subset of the Firebase Authentication REST API: the [Identity Toolkit API](https://cloud.google.com/identity-platform/docs/reference/rest) (`identitytoolkit.googleapis.com/v1`) and the Secure Token API (`securetoken.googleapis.com/v1`). Firebase Auth client SDKs (web, Android, iOS, Flutter) can use it through their emulator hook, and other clients through plain REST. The ID tokens it issues are what the database API's rules check (see [8](#8-the-database-api)).
+PariBase serves a self-hosted subset of the Firebase Authentication REST API: the [Identity Toolkit API](https://cloud.google.com/identity-platform/docs/reference/rest) (`identitytoolkit.googleapis.com/v1`) and the Secure Token API (`securetoken.googleapis.com/v1`). Firebase Auth client SDKs (web, Android, iOS, Flutter) can use it through their emulator hook, and other clients through plain REST. The ID tokens it issues are what the database API's rules check (see [8](#8-the-database-api)).
 
-The request and response shapes below are written from Firebase's documentation and the behaviour of its SDKs. Before implementing an endpoint, check its shapes against the [Firebase Auth emulator](https://firebase.google.com/docs/emulator-suite/connect_auth) in `firebase-tools`, which serves the same API locally: it is the reference for field names, field types (several numbers are sent as strings) and error messages. Where Senangin cannot behave like Firebase, this document says so under [Differences from Firebase](#11-differences-from-firebase).
+The request and response shapes below are written from Firebase's documentation and the behaviour of its SDKs. Before implementing an endpoint, check its shapes against the [Firebase Auth emulator](https://firebase.google.com/docs/emulator-suite/connect_auth) in `firebase-tools`, which serves the same API locally: it is the reference for field names, field types (several numbers are sent as strings) and error messages. Where PariBase cannot behave like Firebase, this document says so under [Differences from Firebase](#11-differences-from-firebase).
 
 ## 1. Overview
 
@@ -22,7 +22,7 @@ GET  /.well-known/jwks.json
   - **Web:** `connectAuthEmulator(auth, 'https://auth.example.com', {disableWarnings: true})`. Without `disableWarnings`, the web SDK shows a banner saying it runs against an emulator.
   - **Other platforms:** `useAuthEmulator(host, port)` or the platform's equivalent.
 
-  This is an unofficial use of a hook meant for local development: an SDK release could change what it calls in emulator mode. Each SDK version Senangin supports is tested against it (see [10](#10-testing)).
+  This is an unofficial use of a hook meant for local development: an SDK release could change what it calls in emulator mode. Each SDK version PariBase supports is tested against it (see [10](#10-testing)).
 - REST clients call the same paths with their own base URL.
 - The routes are registered before the database API and the static files. They do not end in `.json`, so they do not collide with the database API.
 
@@ -31,7 +31,7 @@ GET  /.well-known/jwks.json
 - **Methods:** every endpoint is a `POST`, except the JWKS.
   - Identity Toolkit bodies are JSON.
   - The Secure Token body is `application/x-www-form-urlencoded`, as SDKs send it. A JSON body is accepted too.
-- **Unknown fields** of a request body are ignored, as SDKs send fields that Senangin does not use, such as `clientType` and `recaptchaVersion`.
+- **Unknown fields** of a request body are ignored, as SDKs send fields that PariBase does not use, such as `clientType` and `recaptchaVersion`.
 - **API key:** every request carries an API key, as the `key` query parameter or the `X-Goog-Api-Key` header. It must be one of `auth.api_keys` in `config/`.
   - The key identifies the project, so it is not a secret: it is built into client apps.
   - A missing or unknown key is a `400` with the message `API key not valid. Please pass a valid API key.`
@@ -112,7 +112,7 @@ An anonymous account becomes an email account when it is given an email and pass
 
 ### 2.3 Passwords
 
-- **Hashing:** passwords are hashed with Argon2id. Senangin uses OWASP's minimum parameters, 19 MiB of memory, 2 iterations and 1 lane, and the `auth.password_hash` setting can raise them.
+- **Hashing:** passwords are hashed with Argon2id. PariBase uses OWASP's minimum parameters, 19 MiB of memory, 2 iterations and 1 lane, and the `auth.password_hash` setting can raise them.
 - **Format:** the hash is stored as a PHC string (`$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`), so that its parameters can be raised later. A password is hashed again with the current parameters when it signs in with older ones.
 - **Rules:** passwords must have at least `auth.password_min_length` characters (default 6, as Firebase), and at most 4096 bytes.
 
@@ -146,7 +146,7 @@ An ID token is a JWT signed with RS256, with a `kid` header, valid for `auth.id_
 - **Claims of the user:** `email`, `email_verified`, `name` and `picture` are present when the user has them.
 - **Custom claims** (`role` above) are copied to the top level, as Firebase does. They must not use the names of the standard claims.
 - **`auth_time`** is when the user signed in. `iat` is when this token was issued: a refresh gives a new `iat` and the same `auth_time`.
-- **`iss`** is `auth.issuer`, the public URL of the server. It is not Firebase's `https://securetoken.google.com/<project>`, as the tokens are not Google's. Client SDKs read the claims of ID tokens but do not check `iss` or the signature. Servers verify the tokens with Senangin's keys.
+- **`iss`** is `auth.issuer`, the public URL of the server. It is not Firebase's `https://securetoken.google.com/<project>`, as the tokens are not Google's. Client SDKs read the claims of ID tokens but do not check `iss` or the signature. Servers verify the tokens with PariBase's keys.
 - **Signing keys** are RSA keys of at least 2048 bits, read from files of private JSON Web Keys named by `auth.signing_keys`. `dart bin/keys.dart` makes them.
   - The first key signs, and all of them are published at `/.well-known/jwks.json`, so that a key can be rotated: add the new key first, and remove the old one once the tokens it signed have expired.
   - `angel3_oidc_server`'s `OpenIdSigningKey` signs, with RSA blinding against timing attacks. `jose_plus` verifies.
@@ -164,7 +164,7 @@ An ID token is a JWT signed with RS256, with a `kid` header, valid for `auth.id_
 Each user has `validSince`, in seconds since the epoch. Changing the password or the email, or revoking the user's tokens, sets it to the current time. Then:
 
 - refresh tokens created before `validSince` are rejected with `TOKEN_EXPIRED`;
-- ID tokens whose `iat` is before `validSince` are rejected wherever Senangin verifies them (`INVALID_ID_TOKEN` here, `401` in the database API).
+- ID tokens whose `iat` is before `validSince` are rejected wherever PariBase verifies them (`INVALID_ID_TOKEN` here, `401` in the database API).
 
 The response that changes the password gives the client new tokens, so it stays signed in.
 
@@ -188,8 +188,8 @@ A custom token lets an app's own backend sign users in, for users that the backe
 }
 ```
 
-- **Signing:** Firebase's custom tokens are signed by a Google service account. Senangin accepts tokens signed by the keys of `auth.custom_token_keys`: either an HS256 secret of at least 32 bytes, or the public key of an RS256 key pair (a file of a public JSON Web Key), each named by the `iss` it is for.
-  - An RS256 key lets the backend sign without Senangin being able to: prefer it whenever the backend is a separate service.
+- **Signing:** Firebase's custom tokens are signed by a Google service account. PariBase accepts tokens signed by the keys of `auth.custom_token_keys`: either an HS256 secret of at least 32 bytes, or the public key of an RS256 key pair (a file of a public JSON Web Key), each named by the `iss` it is for.
+  - An RS256 key lets the backend sign without PariBase being able to: prefer it whenever the backend is a separate service.
   - An HS256 secret is shared, so anyone who can verify tokens with it can also make them.
 - **Lifetime:** the token is valid for at most one hour (`exp - iat <= 3600`).
 - **Claims:** `claims` become the user's custom claims for the tokens of this sign-in.
@@ -332,7 +332,7 @@ The body is `{identifier, continueUri}`. The response is `{kind, registered: fal
   - the user's email is no longer the one it was sent for;
   - for a password reset, the password or email changed after it was sent, which also makes a reset revoke the other reset codes.
 - **The link** is `<auth.email.action_url>?mode=<resetPassword|verifyEmail|verifyAndChangeEmail|signIn>&oobCode=<code>&apiKey=<key>&continueUrl=<url>`.
-- **Action page:** `action_url` is the app's own page, which completes the action with the SDK or the calls below. Senangin also serves a minimal page at `/auth/action` (the default `action_url`), rendered from `views/auth/action.jael`. By the mode of its link:
+- **Action page:** `action_url` is the app's own page, which completes the action with the SDK or the calls below. PariBase also serves a minimal page at `/auth/action` (the default `action_url`), rendered from `views/auth/action.jael`. By the mode of its link:
   - **`resetPassword`:** it asks for a new password, and sets it with a form `POST` to itself.
   - **`verifyEmail`** and **`verifyAndChangeEmail`:** it applies the code.
   - **`signIn`:** it redirects (`303`) to the `continueUrl`, with the parameters of the link, which the app gives to `signInWithEmailLink`.
@@ -415,7 +415,7 @@ Custom claims set this way are in the ID tokens issued from the next refresh, as
 
 **Paths.** Each endpoint is also served under Firebase's admin paths, which name the project: `/identitytoolkit.googleapis.com/v1/projects/<project_id>/accounts:<method>`. These paths need an admin key, and another project's is a `404`.
 
-**The Firebase Admin SDKs** cannot be used. Pointed at an emulator, they authenticate with a fixed `Bearer owner`, which Senangin does not accept. A backend calls these endpoints with its admin key instead.
+**The Firebase Admin SDKs** cannot be used. Pointed at an emulator, they authenticate with a fixed `Bearer owner`, which PariBase does not accept. A backend calls these endpoints with its admin key instead.
 
 ### 5.13 Identity providers
 
@@ -495,7 +495,7 @@ The `auth` section of `config/*.yaml`:
 ```yaml
 auth:
   enabled: false
-  project_id: senangin
+  project_id: paribase
   # The public URL of the server: the `iss` of ID tokens.
   issuer: http://localhost:3000
   api_keys: ["<random key>"]
@@ -516,7 +516,7 @@ auth:
   email:
     transport: smtp           # smtp, or log for development
     action_url: https://auth.example.com/auth/action   # default: <issuer>/auth/action
-    from: "Senangin <no-reply@example.com>"
+    from: "PariBase <no-reply@example.com>"
     code_lifetime_minutes: 60
     smtp: {host: localhost, port: 587, ssl: false, allow_insecure: false, username: "", password: ""}
   rate_limits:
@@ -531,9 +531,9 @@ auth:
   require_https: true
 ```
 
-- **Secrets:** API keys and allowed origins can be in the repository. Signing keys, custom token secrets, admin keys and SMTP passwords cannot. They are read from files or from environment variables (`SENANGIN_AUTH_ADMIN_KEYS`, …) that override `config/`.
+- **Secrets:** API keys and allowed origins can be in the repository. Signing keys, custom token secrets, admin keys and SMTP passwords cannot. They are read from files or from environment variables (`PARIBASE_AUTH_ADMIN_KEYS`, …) that override `config/`.
 - **`dart bin/keys.dart`** generates a signing key into `config/keys/`, which `.gitignore` keeps out of the repository, and prints a new API key and admin key.
-- **Environment variables:** `SENANGIN_AUTH_SIGNING_KEYS` and `SENANGIN_AUTH_ADMIN_KEYS`, lists separated by commas, override `signing_keys` and `admin_keys`. `SENANGIN_AUTH_SMTP_PASSWORD` overrides the SMTP password.
+- **Environment variables:** `PARIBASE_AUTH_SIGNING_KEYS` and `PARIBASE_AUTH_ADMIN_KEYS`, lists separated by commas, override `signing_keys` and `admin_keys`. `PARIBASE_AUTH_SMTP_PASSWORD` overrides the SMTP password.
 - **Availability:** with `enabled: false`, the routes are not served.
 
 ## 7. Request handling
@@ -588,13 +588,13 @@ The database API's [authentication](api-spec.md#8-authentication-and-rules) chec
 
 - **Unit tests:** token signing and verification, password hashing, and the error format.
 - **API tests** against RethinkDB, as the database API's are: every endpoint, its errors, concurrent sign-ups with one email (exactly one succeeds), revocation.
-- **SDK tests:** the Firebase JS SDK, in Node, connected to Senangin with `connectAuthEmulator` (`test/sdk/auth.mjs`, run by `test/auth/sdk_test.dart`). It signs up, updates a profile, refreshes, changes a password, signs in, deletes a user, links an anonymous user and signs in with a custom token. A second script (`test/sdk/auth_email.mjs`) has the SDK send a verification, a password reset and an email link, then use their codes: `applyActionCode`, `checkActionCode`, `verifyPasswordResetCode`, `confirmPasswordReset`, `isSignInWithEmailLink` and `signInWithEmailLink`. The SDK versions tested are the ones Senangin supports: so far, `firebase` 13.3.0.
+- **SDK tests:** the Firebase JS SDK, in Node, connected to PariBase with `connectAuthEmulator` (`test/sdk/auth.mjs`, run by `test/auth/sdk_test.dart`). It signs up, updates a profile, refreshes, changes a password, signs in, deletes a user, links an anonymous user and signs in with a custom token. A second script (`test/sdk/auth_email.mjs`) has the SDK send a verification, a password reset and an email link, then use their codes: `applyActionCode`, `checkActionCode`, `verifyPasswordResetCode`, `confirmPasswordReset`, `isSignInWithEmailLink` and `signInWithEmailLink`. The SDK versions tested are the ones PariBase supports: so far, `firebase` 13.3.0.
 - **SMTP test:** an email is sent through a local [Mailpit](https://mailpit.axllent.org) server, and read back from its API (`test/auth/smtp_test.dart`, skipped without one).
-- **Reference comparison:** the same requests are sent to the Firebase Auth emulator and to Senangin, and the shapes of the responses compared. Values that differ by nature (uids, tokens, times) are left out of the comparison.
+- **Reference comparison:** the same requests are sent to the Firebase Auth emulator and to PariBase, and the shapes of the responses compared. Values that differ by nature (uids, tokens, times) are left out of the comparison.
 
 ## 11. Differences from Firebase
 
-- **Issuer and keys:** ID tokens are signed by Senangin's keys, and their `iss` is `auth.issuer`. The Firebase Admin SDK's `verifyIdToken` and Google's services do not accept them: other servers verify them with Senangin's JWKS.
+- **Issuer and keys:** ID tokens are signed by PariBase's keys, and their `iss` is `auth.issuer`. The Firebase Admin SDK's `verifyIdToken` and Google's services do not accept them: other servers verify them with PariBase's JWKS.
 - **Custom tokens** are signed by the keys of `auth.custom_token_keys`, not by a Google service account.
 - **Admin access** is by admin key, not by a Google service account with OAuth. The Firebase Admin SDKs cannot be used (see [5.12](#512-admin-endpoints)).
 - **SDK connection:** SDKs connect through their emulator hook, which Firebase supports for local development only.

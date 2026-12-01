@@ -1,8 +1,8 @@
-# Senangin REST API Specification
+# PariBase REST API Specification
 
-Status: **Draft**. Phases 1 to 7 of the [implementation phases](#12-implementation-phases) are implemented in `senangin_server` (`lib/src/database/`). Rules that use what later phases add are refused with a `400` until those phases are implemented.
+Status: **Draft**. Phases 1 to 7 of the [implementation phases](#12-implementation-phases) are implemented in `paribase_server` (`lib/src/database/`). Rules that use what later phases add are refused with a `400` until those phases are implemented.
 
-Senangin serves the [Firebase Realtime Database REST API](https://firebase.google.com/docs/reference/rest/database) on top of RethinkDB. A client written against that API should work against Senangin once its base URL is changed. Where Senangin cannot behave like Firebase, this document says so under **Differences from Firebase**.
+PariBase serves the [Firebase Realtime Database REST API](https://firebase.google.com/docs/reference/rest/database) on top of RethinkDB. A client written against that API should work against PariBase once its base URL is changed. Where PariBase cannot behave like Firebase, this document says so under **Differences from Firebase**.
 
 ## 1. Overview
 
@@ -32,7 +32,7 @@ WebSockets are not subject to CORS, so `/.streams` ([7.2](#72-streams-over-a-web
 
 ### 2.1 Paths
 
-A path is made of `/`-separated keys, e.g. `/users/alice/name`. Senangin maps it onto RethinkDB as follows:
+A path is made of `/`-separated keys, e.g. `/users/alice/name`. PariBase maps it onto RethinkDB as follows:
 
 | Path depth | Example | RethinkDB |
 |---|---|---|
@@ -44,7 +44,7 @@ A path is made of `/`-separated keys, e.g. `/users/alice/name`. Senangin maps it
 Key rules:
 
 - A key is 1 to 768 bytes of UTF-8. It must not contain `.`, `$`, `#`, `[`, `]`, `/` or the ASCII control characters 0–31 and 127, as in Firebase.
-- **Table keys** (depth 1) must match `[A-Za-z0-9_]{1,64}` and must not start with `_`, as they become RethinkDB table names. Keys starting with `_` are reserved for Senangin's own tables (e.g. `_rules`).
+- **Table keys** (depth 1) must match `[A-Za-z0-9_]{1,64}` and must not start with `_`, as they become RethinkDB table names. Keys starting with `_` are reserved for PariBase's own tables (e.g. `_rules`).
 - **Document keys** (depth 2) must be at most 127 bytes, the RethinkDB primary key limit.
 - A key that breaks these rules is a `400`.
 - URL-encoded keys are decoded before they are checked.
@@ -64,7 +64,7 @@ Each child of a table is stored as one RethinkDB document:
 
 ### 2.3 Values
 
-Senangin normalises written values the way Firebase does:
+PariBase normalises written values the way Firebase does:
 
 - `null` deletes. Writing `null` at a path deletes it, and `null` children of a written object are dropped.
 - Empty objects are removed. An object that ends up with no children is deleted, recursively up to the document. A table that ends up empty is kept but reads as `null`.
@@ -74,7 +74,7 @@ Senangin normalises written values the way Firebase does:
 ### 2.4 Tables
 
 - **Automatic creation:** a table is created on the first write under it when `database.auto_create_tables` is `true` in `config/`. The database is created first if it is missing. The setting is `true` in `development.yaml`, and `false` otherwise.
-- **Concurrent writes to a new table:** RethinkDB lets concurrent `tableCreate`s of one name make several tables of that name. Within one server process, the writes that find a table missing wait for a single creation. Several processes can still race, so in production, create the tables beforehand and keep automatic creation off: `dart bin/migrate.dart up` creates those of `database.tables` in `config/`, as `[users, posts]`, which `SENANGIN__DATABASE__TABLES` overrides.
+- **Concurrent writes to a new table:** RethinkDB lets concurrent `tableCreate`s of one name make several tables of that name. Within one server process, the writes that find a table missing wait for a single creation. Several processes can still race, so in production, create the tables beforehand and keep automatic creation off: `dart bin/migrate.dart up` creates those of `database.tables` in `config/`, as `[users, posts]`, which `PARIBASE__DATABASE__TABLES` overrides.
 - **Missing tables:** when the table (or the database) does not exist and creation is off, a write is a `404` and a read returns `null`.
 
 ## 3. Methods
@@ -163,7 +163,7 @@ Clients that can only send `POST` can send `X-HTTP-Method-Override: PUT`, `PATCH
 | `print=pretty` | All | Indent the response |
 | `print=silent` | Writes | Respond `204 No Content`, without a body |
 | `shallow=true` | `GET` | Replace each child that is an object with `true`. Cannot be combined with [query](#42-filtering) parameters. |
-| `format=export` | `GET` | Accepted. As Senangin has no priorities, the result is the same as without it. |
+| `format=export` | `GET` | Accepted. As PariBase has no priorities, the result is the same as without it. |
 | `download=<name>` | `GET` | Send `Content-Disposition: attachment; filename=<name>` |
 | `callback=<fn>` | `GET` | JSONP: respond `<fn>(<json>);` with `Content-Type: application/javascript` |
 | `timeout=<n>ms\|s\|min` | `GET` | Accepted and ignored in v1 |
@@ -200,7 +200,7 @@ Filtering applies to the children of the value at the path of a `GET`, at any de
   - `equalTo` with any bound;
   - `limitToFirst` with `limitToLast`;
   - `orderBy="$priority"`.
-- **Evaluation:** the server reads the whole value at the path, then orders, filters and limits its children itself. This gets Firebase's mixed-type order right, which RethinkDB's own order (`array < bool < null < number < object < string`) does not. As a result, a query on a large table reads the whole table. Pushing filters down to RethinkDB, with secondary indexes, is left for later. Unlike Firebase, Senangin does not require an `.indexOn` rule.
+- **Evaluation:** the server reads the whole value at the path, then orders, filters and limits its children itself. This gets Firebase's mixed-type order right, which RethinkDB's own order (`array < bool < null < number < object < string`) does not. As a result, a query on a large table reads the whole table. Pushing filters down to RethinkDB, with secondary indexes, is left for later. Unlike Firebase, PariBase does not require an `.indexOn` rule.
 
 ## 5. Conditional requests
 
@@ -307,14 +307,14 @@ Phase 7. A client can follow many paths over one WebSocket, instead of one HTTP 
 
 **Why.** Browsers keep at most about six HTTP/1.1 connections to a site, and each stream of 7 holds one open, so a page with a few streams blocks its own requests. One socket carries any number of subscriptions. It also takes a refreshed token without reconnecting, and works in browsers, whose HTTP clients buffer responses.
 
-The protocol is Senangin's own. It is not Firebase's, whose WebSocket protocol is not documented, and the Firebase SDKs cannot use it.
+The protocol is PariBase's own. It is not Firebase's, whose WebSocket protocol is not documented, and the Firebase SDKs cannot use it.
 
 #### The connection
 
 - **The endpoint:** `GET /.streams`, upgraded to a WebSocket (RFC 6455), over `ws://` or, in production, `wss://`.
   - No key of the database can start with `.`, so the path does not collide with the database's paths.
   - It does not collide with the `/ws` of the Angel3 services either.
-- **The protocol version:** the client asks for the subprotocol `senangin.v1` (`Sec-WebSocket-Protocol`). A request without it is a `400`, before the upgrade.
+- **The protocol version:** the client asks for the subprotocol `paribase.v1` (`Sec-WebSocket-Protocol`). A request without it is a `400`, before the upgrade.
 - **Messages:** every message is a text frame of one JSON object, with a `type`. A binary frame, a message that is not such an object, or one of an unknown `type`, closes the connection with `1002` (protocol error).
 - **Size:** a client's message is at most 64 KB (`1009` otherwise). A frame larger than 1 MB is refused as it is read, with `1002`, so that no message is kept whole in memory before it is refused. The server's messages are as large as the values they send.
 - **Without the database:** when the server is not connected to the database, the upgrade is answered with a `503`.
@@ -385,7 +385,7 @@ Each subscription is followed as a stream of [7.1](#71-changefeeds) is, by its o
 
 #### The client
 
-In phase 7, the `senangin` client follows its `onValue` and `onEvent` streams over one shared socket in browsers, where streams of 7 do not work. On the Dart VM and in Flutter it can do so too, with `database.transport = StreamTransport.webSocket`; the default there stays the streams of 7.
+In phase 7, the `paribase` client follows its `onValue` and `onEvent` streams over one shared socket in browsers, where streams of 7 do not work. On the Dart VM and in Flutter it can do so too, with `database.transport = StreamTransport.webSocket`; the default there stays the streams of 7.
 - **The socket:** it is opened with the first stream, and closed a while after the last one ends.
 - **Tokens:** a refreshed ID token is sent with `auth`, without reconnecting.
 - **After a lost connection,** the client reconnects with backoff, sends its token, and subscribes again with the same `id`s.
@@ -396,7 +396,7 @@ Phase 4 is built after phase A of the [Auth API](auth-spec.md#12-implementation-
 
 ### 8.1 Tokens
 
-The database API checks the ID tokens of Senangin's [Firebase Auth–compatible API](auth-spec.md#31-id-tokens).
+The database API checks the ID tokens of PariBase's [Firebase Auth–compatible API](auth-spec.md#31-id-tokens).
 
 - **Where the token comes from:** the `auth` query parameter, as in Firebase, or the `Authorization: Bearer <ID token>` header, which keeps tokens out of access logs.
   - `access_token` is accepted as another name for `auth`.
@@ -438,7 +438,7 @@ Rules are read from and written to `/.settings/rules.json`, by admin requests on
 - **Every process follows them:** each server process keeps them in memory and follows the table's changefeed, so a change reaches every process at once.
 - **Invalid stored rules:** rules written to the table directly, which fail to parse, allow nothing until they are replaced.
 
-Senangin supports a subset of Firebase's rules language, so that rules written for Firebase within that subset work unchanged:
+PariBase supports a subset of Firebase's rules language, so that rules written for Firebase within that subset work unchanged:
 
 ```json
 {
@@ -665,7 +665,7 @@ database:
 - **Table keys:** the first key of a path is limited to `[A-Za-z0-9_]`, up to 64 characters, and keys starting with `_` are reserved. Document keys are limited to 127 bytes.
 - **Multi-location writes:** a `PATCH`, or a `PUT` or `DELETE` of a whole table, that touches several documents is not atomic. Each document is written atomically, but a failure can leave some documents written and others not.
 - **Streaming events:** every change is sent as a `put` (Firebase sends a `patch` for a `PATCH`), a whole-table delete is one `put` per document, and filtered streams are not supported.
-- **WebSocket:** streams over a WebSocket ([7.2](#72-streams-over-a-websocket)) use Senangin's own protocol, not Firebase's, so the Firebase SDKs cannot use them.
+- **WebSocket:** streams over a WebSocket ([7.2](#72-streams-over-a-websocket)) use PariBase's own protocol, not Firebase's, so the Firebase SDKs cannot use them.
 - **Queries:** they are evaluated by reading the whole value at the path (see [4.2](#42-filtering)), and indexes are not required for them.
 - **Rules:** only the subset in [8.2](#82-rules), [8.3](#83-data-in-rules) and [8.4](#84-regular-expressions-data-in-reads-and-root) is supported. Query-based rules (`query.orderByChild`, …) and `.indexOn` are not supported.
 - **`root`** reads documents, not whole tables, and is not atomic with the write ([8.4](#84-regular-expressions-data-in-reads-and-root)).
@@ -681,7 +681,7 @@ database:
 | 2 (done) | Filtering, ETags and conditional writes, server values |
 | 3 (done) | Streaming |
 | 4 (done) | Tokens and rules. Built after phase A of the [Auth API](auth-spec.md#12-implementation-phases), which issues the tokens. |
-| 5 (done) | `senangin`: a Dart client for this API and the Auth API, built on `angel3_client` (see its [README](../packages/senangin/README.md)) |
+| 5 (done) | `paribase`: a Dart client for this API and the Auth API, built on `angel3_client` (see its [README](../packages/paribase/README.md)) |
 | 6a (done) | Data in rules: `.validate`, `data` and `newData` in `.write` and `.validate`, snapshot and string methods, operators and `now`, checked atomically per document ([8.3](#83-data-in-rules)) |
 | 6b (done) | `.matches()` with bounded regular expressions; `data` in `.read`, checked on reads and on each event of a stream; `root`, as a check that is not atomic ([8.4](#84-regular-expressions-data-in-reads-and-root)) |
 | 7 (done) | Streams over a WebSocket: `/.streams`, with authentication by message, many subscriptions per connection, pausing on `auth_revoked`, and a client transport for browsers ([7.2](#72-streams-over-a-websocket)) |

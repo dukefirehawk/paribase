@@ -8,4 +8,4 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 - Initial release
 - Require Dart >= 3.13
 - Set up the repository as a Dart pub workspace managed with Melos
-- Add `senangin_server` and `senangin` (the client) packages
+- Add `paribase_server` and `paribase` (the client) packages
