@@ -140,7 +140,7 @@ This runs the published image with RethinkDB, with both APIs on, for trying the 
     ssh -N -L 8080:localhost:8080 <user>@<server>
     ```
 
-    Then open <http://localhost:8080> on your machine; stop the tunnel with Ctrl+C. Nothing more is exposed on the server than SSH itself.
+    Then open `http://localhost:8080` on your machine; stop the tunnel with Ctrl+C. Nothing more is exposed on the server than SSH itself.
 - **Another port:** if a web app's development server already uses port 8080, publish the UI on another, as `"127.0.0.1:8081:8080"`, and open <http://localhost:8081>.
 - **Writes there bypass the server:** the rules and validation do not check them. Streams still see them, as they follow RethinkDB's changefeeds.
 
