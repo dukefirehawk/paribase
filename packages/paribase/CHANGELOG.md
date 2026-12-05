@@ -1,18 +1,13 @@
 # Change Log
 
-## 1.0.4
-
-### New in 1.0.4
-
-* **Docs:** The README installs the package from pub.dev, and links to its API reference.
-* **Docs:** The README runs a server for the client with Podman Compose, from the published image: the Auth API's keys, the settings both APIs need, and RethinkDB's web UI, kept on the local machine or reached through an SSH tunnel.
-* **Docs:** The README shows how to run `example/paribase_example.dart`, and what `Paribase.close()` does.
-
 ## 1.0.3
 
 ### New in 1.0.3
 
 * **Example:** `example/paribase_example.dart`, a tour of the client against a server: anonymous sign-in, `set`, `update`, `push`, a query, a transaction and an `onValue` stream. Its header lists the server's settings it needs.
+* **Docs:** The README installs the package from pub.dev, and links to its API reference.
+* **Docs:** The README runs a server for the client with Podman Compose, from the published image: the Auth API's keys, the settings both APIs need, and RethinkDB's web UI, kept on the local machine or reached through an SSH tunnel.
+* **Docs:** The README shows how to run `example/paribase_example.dart`, and what `Paribase.close()` does.
 
 ## 1.0.2
 

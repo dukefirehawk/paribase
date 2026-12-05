@@ -23,7 +23,7 @@ or, in `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  paribase: ^1.0.4
+  paribase: ^1.0.3
 ```
 
 Its [API reference](https://pub.dev/documentation/paribase/latest/) documents every class and method.
