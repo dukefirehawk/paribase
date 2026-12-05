@@ -43,13 +43,13 @@ The PariBase server, built on the [Angel3 framework](https://angel3-framework.we
 
 ### Development
 
-1. Run the following command to start Angel3 server in dev mode to *hot-reloaded* on file changes:
+1. Start the server in development mode, which *hot-reloads* the code when a file changes:
 
     ```bash
     dart --observe bin/dev.dart
     ```
 
-2. Modify the code and watch the changes applied to the application
+2. Change the code, and the running server picks up the changes.
 
 ### Production
 
@@ -70,7 +70,15 @@ Before deploying, generate the secrets of the Auth API with `dart bin/keys.dart`
 
     Run either from the project directory, as the server reads `config/`, `views/` and `web/` from there; to deploy the executable, copy those directories with it. Set `ANGEL_ENV=production` to use the production configuration.
 
-2. Or run it with [Podman](https://podman.io/). The `Containerfile` builds the native executable, and runs it in a minimal image. Build it from the root of the repository, as the server is a package of its pub workspace, whose dependencies pub resolves there:
+2. Or run the published image, [`ghcr.io/dukefirehawk/paribase`](https://github.com/dukefirehawk/paribase/pkgs/container/paribase), tagged `main`, each release's version (as `1.0.0`), and `sha-<commit>`:
+
+    ```bash
+    podman pull ghcr.io/dukefirehawk/paribase:main
+    ```
+
+    It is the image that the `Containerfile` builds, so the commands below run it too, with `ghcr.io/dukefirehawk/paribase:main` in place of `paribase`.
+
+3. Or build the image yourself and run it with [Podman](https://podman.io/). The `Containerfile` builds the native executable, and runs it in a minimal image. Build it from the root of the repository, as the server is a package of its pub workspace, whose dependencies pub resolves there:
 
     ```bash
     # From the root of the repository
@@ -87,7 +95,7 @@ Before deploying, generate the secrets of the Auth API with `dart bin/keys.dart`
 
     The database must accept connections from the container, not only from `localhost` (`rethinkdb --bind all`).
 
-3. Or run it with Podman Compose, together with a RethinkDB database, which creates the tables before starting the server:
+4. Or run it with Podman Compose, together with a RethinkDB database, which creates the tables before starting the server:
 
     ```bash
     # Build the image, and start the database, the migrations and the server
@@ -125,6 +133,8 @@ curl -N -H 'Accept: text/event-stream' http://localhost:3000/users.json
 curl -X DELETE http://localhost:3000/users/alice.json
 ```
 
+Clients can also follow changes over a WebSocket at `/.streams`, where one connection carries many subscriptions and takes a refreshed ID token without reconnecting (see [Streams over a WebSocket](../../docs/api-spec.md#72-streams-over-a-websocket)).
+
 Requests are checked against the [rules](../../docs/api-spec.md#82-rules), with the ID tokens of the Auth API below, sent as `?auth=<ID token>` or `Authorization: Bearer <ID token>`. In development, `default_rules: public` lets everyone read and write until rules are set. Elsewhere, only signed-in users can, until rules are set.
 
 Set the rules with an admin key (`auth.admin_keys`):
@@ -154,6 +164,7 @@ The `database` section of `config/` configures the API:
 | `default_rules` | `authenticated`, and `public` in `development.yaml` | The rules until some are set |
 | `auto_create_tables` | `true` | Creates a table on the first write under it |
 | `tables` | `[]` | The tables for `bin/migrate.dart up` to create |
+| `max_body_bytes` | `16777216` (16 MiB) | The largest request body, in bytes |
 
 In production, turn `auto_create_tables` off and list the tables in `tables` instead: several server processes writing to a new table at once can create duplicate tables.
 
@@ -169,7 +180,7 @@ connectAuthEmulator(auth, 'https://auth.example.com', { disableWarnings: true })
 
 To turn it on:
 
-1. Generate a signing key, an API key and an admin key, and set them in `config/<environment>.yaml` as the command prints:
+1. Generate a signing key, an API key and an admin key, and set them in `config/<environment>.yaml` as the command prints, with `auth.enabled: true`. The Auth API is off until then:
 
     ```bash
     dart bin/keys.dart
@@ -204,6 +215,10 @@ curl -X POST -H "Authorization: Bearer $ADMIN_KEY" \
 ```
 
 The keys in `config/keys/` are kept out of the repository. Serve the API over HTTPS: in production, it refuses requests that did not come over HTTPS.
+
+## Clients
+
+[`paribase`](../paribase/README.md) is the Dart client of both APIs, for the Dart VM, Flutter and the web. [`example/paribase_example.dart`](../paribase/example/paribase_example.dart) runs through it against a server: its header lists the settings the server needs. Firebase Auth SDKs can also sign in to the Auth API, as above.
 
 ## Testing clients
 

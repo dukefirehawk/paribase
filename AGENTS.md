@@ -18,7 +18,7 @@ This repository is a **monorepo** organised as a [Dart pub workspace](https://da
 - **Specifications** (`docs/`): the reference for both APIs. Keep them in step with the implementation, and say there where PariBase differs from Firebase.
   - `api-spec.md` specifies the database API. All its phases (1–7) are implemented.
   - `auth-spec.md` specifies the Auth API. All its phases (A–E) are implemented.
-- **Packages** (`packages/`): none are published (`publish_to: none`).
+- **Packages** (`packages/`): `paribase` is published on [pub.dev](https://pub.dev/packages/paribase). `paribase_server` and `paribase_integration_test` are not (`publish_to: none`).
 
 ### `paribase_server`
 
