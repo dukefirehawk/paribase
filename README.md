@@ -34,7 +34,7 @@ This repository is a [Dart pub workspace](https://dart.dev/tools/pub/workspaces)
 | Package | |
 | --- | --- |
 | [`paribase_server`](packages/paribase_server) | The server |
-| [`paribase`](packages/paribase) | The Dart client of both APIs |
+| [`paribase`](packages/paribase) | The Dart client of both APIs, published on [pub.dev](https://pub.dev/packages/paribase) |
 | [`paribase_integration_test`](packages/paribase_integration_test) | Tests of the client against a running server |
 
 ## Quick start
