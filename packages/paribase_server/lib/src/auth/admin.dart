@@ -178,6 +178,7 @@ extension _Admin on AuthApi {
         link = await _issueCode(
           type as String,
           uid: user.uid,
+          revocations: user.revocations,
           email: email,
           sendTo: email,
           apiKey: apiKey,
@@ -196,6 +197,7 @@ extension _Admin on AuthApi {
         link = await _issueCode(
           type as String,
           uid: user.uid,
+          revocations: user.revocations,
           email: email,
           newEmail: newEmail,
           sendTo: newEmail,

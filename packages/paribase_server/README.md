@@ -65,10 +65,10 @@ Before deploying, generate the secrets of the Auth API with `dart bin/keys.dart`
 
     ```bash
     dart compile exe bin/prod.dart -o server
-    ANGEL_ENV=production ./server
+    ./server
     ```
 
-    Run either from the project directory, as the server reads `config/`, `views/` and `web/` from there; to deploy the executable, copy those directories with it. Set `ANGEL_ENV=production` to use the production configuration.
+    Run either from the project directory, as the server reads `config/`, `views/` and `web/` from there; to deploy the executable, copy those directories with it. Both use the production configuration, `config/production.yaml`, unless `ANGEL_ENV` names another.
 
 2. Or run the published image, [`ghcr.io/dukefirehawk/paribase`](https://github.com/dukefirehawk/paribase/pkgs/container/paribase), tagged `main`, each release's version (as `1.0.0`), and `sha-<commit>`:
 
@@ -98,6 +98,10 @@ Before deploying, generate the secrets of the Auth API with `dart bin/keys.dart`
 4. Or run it with Podman Compose, together with a RethinkDB database, which creates the tables before starting the server:
 
     ```bash
+    # Set the database's password, once: every command below needs it
+    grep -qs '^PARIBASE__RETHINKDB__PASSWORD=' contrib/deployment/.env ||
+      (umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
+
     # Build the image, and start the database, the migrations and the server
     podman-compose -f contrib/deployment/compose.yaml up --build -d
 
@@ -192,7 +196,7 @@ To turn it on:
     dart bin/migrate.dart up
     ```
 
-3. For custom tokens, add `custom_token` to `auth.sign_in_methods` and a key to `auth.custom_token_keys`. `dart bin/token.dart --uid alice` then mints a token to try.
+3. For custom tokens, add `custom_token` to `auth.sign_in_methods` and a key to `auth.custom_token_keys`. `dart bin/token.dart --uid alice` then mints a token to try. It reads the development configuration unless `ANGEL_ENV` names another: for a production server, run it with `ANGEL_ENV=production`.
 
 4. For password resets, email verification and sign-in by email link, set `auth.email`: an SMTP server, or `transport: log` in development, which writes the emails, with their links, to the log. Add `email_link` to `auth.sign_in_methods` for email links. The links lead to `/auth/action`, a page the server serves, unless `auth.email.action_url` names your app's own.
 

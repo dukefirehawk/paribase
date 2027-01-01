@@ -198,6 +198,33 @@ void main() {
       expect(etagOf(null), 'null_etag');
     });
 
+    test('applyWrites changes neither the value nor what is written', () {
+      var root = {
+        'a': {'b': 1, 'c': 2},
+      };
+      var given = {'x': 1};
+      var result = applyWrites(root, [
+        PathWrite(['a', 'b'], 3),
+        PathWrite(['a', 'c'], null),
+        PathWrite(['d'], given),
+        PathWrite(['d', 'y'], 2),
+      ]);
+      expect(result.value, {
+        'a': {'b': 3},
+        'd': {'x': 1, 'y': 2},
+      });
+      expect(result.written, [
+        3,
+        null,
+        {'x': 1},
+        2,
+      ]);
+      expect(root, {
+        'a': {'b': 1, 'c': 2},
+      });
+      expect(given, {'x': 1});
+    });
+
     test('applyWrites checks them', () {
       var root = {
         'a': {'b': 1},

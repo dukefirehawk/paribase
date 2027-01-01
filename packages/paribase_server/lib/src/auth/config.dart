@@ -34,9 +34,15 @@ class RateLimits {
   final int sendOobCodePerEmailPerHour;
   final int sendOobCodePerIpPerHour;
 
-  /// Whether the client's IP is the first of `X-Forwarded-For`, as behind a
-  /// proxy. Without one, a client could send any IP in it.
+  /// Whether the client's IP is that of `X-Forwarded-For`, as behind a proxy.
+  /// Without one, a client could send any IP in it.
   final bool trustForwardedFor;
+
+  /// The number of proxies in front of the server, each of which adds the IP
+  /// it was called from to the end of `X-Forwarded-For`. The client's is the
+  /// one the first of them added: those before it came with the request, and
+  /// can be anything.
+  final int trustedProxies;
 
   const RateLimits({
     this.signInPerIpPerMinute = 20,
@@ -45,6 +51,7 @@ class RateLimits {
     this.sendOobCodePerEmailPerHour = 5,
     this.sendOobCodePerIpPerHour = 20,
     this.trustForwardedFor = false,
+    this.trustedProxies = 1,
   });
 }
 
@@ -200,6 +207,7 @@ class AuthConfig {
             rates['send_oob_code_per_ip_per_hour'] as int? ??
             defaults.sendOobCodePerIpPerHour,
         trustForwardedFor: rates['trust_x_forwarded_for'] == true,
+        trustedProxies: _trustedProxies(rates['trusted_proxies']),
       ),
       requireHttps: config['require_https'] as bool? ?? production,
       email: EmailConfig.fromConfiguration(
@@ -236,4 +244,12 @@ class AuthConfig {
       'auth.custom_token_keys.$iss must have hs256_secret or rs256_public_jwk.',
     );
   }
+}
+
+int _trustedProxies(Object? value) {
+  if (value == null) return const RateLimits().trustedProxies;
+  if (value is int && value >= 1) return value;
+  throw ArgumentError(
+    'auth.rate_limits.trusted_proxies must be 1 or more, not $value.',
+  );
 }

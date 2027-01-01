@@ -24,6 +24,11 @@ jobs:
       - run: dart analyze
       - run: dart test
         working-directory: packages/paribase_server
+      - run: dart test
+        working-directory: packages/paribase
+      # The client against a server, with RethinkDB.
+      - run: dart test
+        working-directory: packages/paribase_integration_test
 
   image:
     needs: test

@@ -6,6 +6,7 @@ import 'package:logging/logging.dart';
 
 import '../auth/errors.dart';
 import '../auth/tokens.dart';
+import '../config/plugins/rethinkdb.dart' show ConnectionKeeper;
 import 'errors.dart';
 import 'rules.dart';
 import 'store.dart' show DocumentCheck;
@@ -22,7 +23,16 @@ class Requester {
   /// When the token was issued and expires, in seconds since the epoch.
   final int? issuedAt, expiresAt;
 
-  const Requester._(this.admin, this.auth, this.issuedAt, this.expiresAt);
+  /// The user's `revocations` when the token was issued.
+  final int revocations;
+
+  const Requester._(
+    this.admin,
+    this.auth,
+    this.issuedAt,
+    this.expiresAt, [
+    this.revocations = 0,
+  ]);
 
   static const anonymous = Requester._(false, null, null, null);
   static const administrator = Requester._(true, null, null, null);
@@ -36,23 +46,31 @@ class Requester {
     },
     claims['iat'] as int,
     claims['exp'] as int,
+    revocationsOf(claims),
   );
 
   String? get uid => auth?['uid'] as String?;
 }
 
-/// What revokes a user's tokens: its `validSince`, and whether it is
-/// disabled.
+/// What revokes a user's tokens: its `validSince` and `revocations`, and
+/// whether it is disabled.
 class UserStatus {
   final int validSince;
   final bool disabled;
 
-  const UserStatus({required this.validSince, this.disabled = false});
+  final int revocations;
+
+  const UserStatus({
+    required this.validSince,
+    this.disabled = false,
+    this.revocations = 0,
+  });
 }
 
 /// The current rules, and their changes.
 abstract class RulesSource {
-  /// Completes once the rules are known.
+  /// Completes once the rules are known. Throws a `503` if they cannot be
+  /// read now.
   Future<void> get ready;
   RuleSet get current;
 
@@ -67,7 +85,10 @@ abstract class UserStatuses {
   /// The status of [uid], or `null` if there is no such user.
   Future<UserStatus?> status(String uid);
 
-  /// The uid of each user whose status changes.
+  /// In [changes], any user: changes may have been missed.
+  static const everyone = '';
+
+  /// The uid of each user whose status changes, or [everyone].
   Stream<String> get changes;
 }
 
@@ -142,7 +163,6 @@ class DatabaseSecurity {
     RequestContext req,
     Map<String, String> query,
   ) async {
-    await rules.ready;
     var header = req.headers?.value('authorization');
     String? bearer;
     if (header != null) {
@@ -171,11 +191,12 @@ class DatabaseSecurity {
     String? token, {
     bool admin = true,
   }) async {
-    await rules.ready;
-    if (token == null) return Requester.anonymous;
-    if (admin && adminKeys.any((key) => _equal(key, token))) {
+    // Admins do not need the rules.
+    if (token != null && admin && adminKeys.any((key) => _equal(key, token))) {
       return Requester.administrator;
     }
+    await rules.ready;
+    if (token == null) return Requester.anonymous;
 
     var verifier = idTokens;
     if (verifier == null) throw const DatabaseException(401, 'Invalid token.');
@@ -206,7 +227,8 @@ class DatabaseSecurity {
     var status = await users?.status(uid);
     return status != null &&
         !status.disabled &&
-        requester.issuedAt! >= status.validSince;
+        requester.issuedAt! >= status.validSince &&
+        requester.revocations >= status.revocations;
   }
 
   /// Throws `401 Permission denied` unless [requester] can read [keys].
@@ -320,7 +342,10 @@ class DatabaseSecurity {
 /// The rules of the `_rules` table, which every server process follows with
 /// a changefeed, so that a change reaches each of them.
 class RethinkRules implements RulesSource {
-  final Connection connection;
+  final Connection _connection;
+
+  /// The connection given, or the one that replaced it.
+  Connection get connection => ConnectionKeeper.currentOf(_connection);
   final RethinkDb r;
   final String database;
 
@@ -328,31 +353,43 @@ class RethinkRules implements RulesSource {
   final RuleSet defaults;
   final Logger _logger;
 
-  /// Rules that allow nothing, used while stored rules cannot be read.
+  /// Rules that allow nothing, used until the stored rules are read, or found
+  /// not to exist: [defaults] may allow what they do not.
   static final _denyAll = RuleSet.parse('{"rules": {}}');
 
-  RuleSet _current;
-  final _ready = Completer<void>();
+  RuleSet _current = _denyAll;
+
+  /// Whether [_current] are the rules now: not [_denyAll] until they are
+  /// read, nor those of before the feed was lost, which may have changed.
+  var _known = false;
+
+  /// Completes once the rules were read, or could not be. Another one when the
+  /// feed is lost.
+  var _tried = Completer<void>();
   final _changes = StreamController<void>.broadcast(sync: true);
   Cursor? _feed;
   Timer? _retry;
   var _closed = false;
 
   RethinkRules(
-    this.connection,
+    this._connection,
     this.r, {
     required this.database,
     required this.defaults,
     Logger? logger,
-  }) : _current = defaults,
-       _logger = logger ?? Logger('paribase.rules') {
+  }) : _logger = logger ?? Logger('paribase.rules') {
     _follow();
   }
 
   Table get _table => r.db(database).table('_rules');
 
   @override
-  Future<void> get ready => _ready.future;
+  Future<void> get ready async {
+    if (!_known) await _tried.future;
+    if (!_known) {
+      throw const DatabaseException(503, 'The rules are not available yet.');
+    }
+  }
 
   @override
   RuleSet get current => _current;
@@ -375,8 +412,8 @@ class RethinkRules implements RulesSource {
       _feed = feed;
       feed.listen(
         (event) => _set((event as Map)['new_val'] as Map?),
-        onError: (Object e) => _lost(e),
-        onDone: () => _lost(StateError('The rules feed ended.')),
+        onError: (Object e) => _lost(e, feed),
+        onDone: () => _lost(StateError('The rules feed ended.'), feed),
       );
     } catch (e) {
       _lost(e);
@@ -397,22 +434,33 @@ class RethinkRules implements RulesSource {
       }
     }
     _current = rules;
-    if (!_ready.isCompleted) _ready.complete();
+    _known = true;
+    if (!_tried.isCompleted) _tried.complete();
     _changes.add(null);
   }
 
-  void _lost(Object error) {
-    if (_closed) return;
+  /// The feed could not be started, or [feed] ended.
+  void _lost(Object error, [Cursor? feed]) {
+    if (_closed || (feed != null && !identical(feed, _feed))) return;
     _feed = null;
     if (error is RqlError && error.message.contains('does not exist')) {
       // No rules were ever saved: the defaults apply until some are.
       _current = defaults;
+      _known = true;
     } else {
+      // The last rules read go on applying to the streams that are open, and
+      // requests wait for the next try. Without any, nothing is allowed.
       _logger.warning('The rules feed failed: retrying.', error);
+      if (_known) {
+        _known = false;
+        if (_tried.isCompleted) _tried = Completer();
+      } else if (!_tried.isCompleted) {
+        _tried.complete();
+      }
     }
-    if (!_ready.isCompleted) _ready.complete();
+    if (_known && !_tried.isCompleted) _tried.complete();
     _retry?.cancel();
-    _retry = Timer(const Duration(seconds: 5), _follow);
+    _retry = Timer(Duration(seconds: _known ? 5 : 1), _follow);
   }
 
   @override
@@ -430,6 +478,8 @@ class RethinkRules implements RulesSource {
         )
         .run(connection);
     _current = rules;
+    _known = true;
+    if (!_tried.isCompleted) _tried.complete();
     _changes.add(null);
     if (_feed == null) {
       _retry?.cancel();
@@ -448,7 +498,10 @@ class RethinkRules implements RulesSource {
 /// process, which follows the table's changefeed, so that a revocation
 /// reaches each of them.
 class RethinkUserStatuses implements UserStatuses {
-  final Connection connection;
+  final Connection _connection;
+
+  /// The connection given, or the one that replaced it.
+  Connection get connection => ConnectionKeeper.currentOf(_connection);
   final RethinkDb r;
   final String database;
   final Logger _logger;
@@ -465,11 +518,14 @@ class RethinkUserStatuses implements UserStatuses {
 
   Cursor? _feed;
   var _live = false;
+
+  /// Whether the feed was lost, so that changes may have been missed.
+  var _missed = false;
   Future<void>? _starting;
   var _closed = false;
 
   RethinkUserStatuses(
-    this.connection,
+    this._connection,
     this.r, {
     required this.database,
     Logger? logger,
@@ -506,13 +562,15 @@ class RethinkUserStatuses implements UserStatuses {
       : UserStatus(
           validSince: (document['validSince'] as num).toInt(),
           disabled: document['disabled'] as bool? ?? false,
+          revocations: (document['revocations'] as num?)?.toInt() ?? 0,
         );
 
   Future<void> _start() async {
+    Cursor? started;
     try {
       var feed =
           await _table
-                  .pluck('id', 'validSince', 'disabled')
+                  .pluck('id', 'validSince', 'disabled', 'revocations')
                   .changes({'include_states': true})
                   .run(connection)
               as Cursor;
@@ -521,13 +579,20 @@ class RethinkUserStatuses implements UserStatuses {
         return;
       }
       var ready = Completer<void>();
-      _feed = feed;
+      _feed = started = feed;
+      // Lost before it is ready, it is not waited for.
+      void lost(Object e) =>
+          ready.isCompleted ? _lost(e, feed) : ready.completeError(e);
       feed.listen(
         (event) {
           event as Map;
           if (event['state'] == 'ready' && !ready.isCompleted) {
             _live = true;
             ready.complete();
+            if (_missed) {
+              _missed = false;
+              _changes.add(UserStatuses.everyone);
+            }
           }
           if (event.containsKey('state')) return;
           var document = (event['new_val'] ?? event['old_val']) as Map;
@@ -538,25 +603,29 @@ class RethinkUserStatuses implements UserStatuses {
           }
           _changes.add(uid);
         },
-        onError: (Object e) => _lost(e),
-        onDone: () => _lost(StateError('The users feed ended.')),
+        onError: lost,
+        onDone: () => lost(StateError('The users feed ended.')),
       );
       await ready.future.timeout(const Duration(seconds: 10));
     } catch (e) {
-      _lost(e);
+      _lost(e, started);
+      // It may still be open, if it took too long.
+      started?.close().ignore();
     }
   }
 
-  void _lost(Object error) {
-    if (_closed) return;
+  void _lost(Object error, [Cursor? feed]) {
+    if (_closed || (feed != null && !identical(feed, _feed))) return;
     _live = false;
+    _missed = true;
     _cache.clear();
     _feed = null;
-    if (!(error is RqlError && error.message.contains('does not exist'))) {
+    var missing = error is RqlError && error.message.contains('does not exist');
+    if (!missing) {
       _logger.warning('The users feed failed: retrying.', error);
     }
     // Statuses are read from the table each time until the feed is back.
-    Timer(const Duration(seconds: 5), () {
+    Timer(Duration(seconds: missing ? 5 : 1), () {
       if (!_closed) _starting = _start();
     });
   }

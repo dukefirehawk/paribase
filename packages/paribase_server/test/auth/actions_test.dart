@@ -229,6 +229,51 @@ void main() async {
         );
       });
 
+      for (var verified in [false, true]) {
+        test(
+          verified
+              ? 'keeps the providers of a verified account'
+              : 'unlinks the providers of an account never verified',
+          () async {
+            var uid = (await signUp('dave@example.com'))['localId'] as String;
+            await store.reserveIdentity('github.com', '43', uid);
+            await store.updateUser(
+              uid,
+              (u) => u.copyWith(
+                emailVerified: verified,
+                identities: [
+                  const ProviderIdentity(providerId: 'github.com', rawId: '43'),
+                ],
+              ),
+            );
+            clock = clock.add(const Duration(seconds: 2));
+            var link = await send({
+              'requestType': 'PASSWORD_RESET',
+              'email': 'dave@example.com',
+            });
+            await call('resetPassword', {
+              'oobCode': link.queryParameters['oobCode'],
+              'newPassword': 'secret2',
+            });
+
+            var user = (await store.user(uid))!;
+            expect(user.emailVerified, isTrue);
+            expect(user.identities, hasLength(verified ? 1 : 0));
+            var linked = await store.userByIdentity('github.com', '43');
+            expect(linked?.uid, verified ? uid : null);
+            // An unlinked identity is free for another user.
+            var reserved = store.reserveIdentity('github.com', '43', 'another');
+            await (verified
+                ? expectLater(reserved, throwsA(isA<AuthException>()))
+                : reserved);
+            await call('signInWithPassword', {
+              'email': 'dave@example.com',
+              'password': 'secret2',
+            });
+          },
+        );
+      }
+
       test('to an email without an account answers the same', () async {
         var response = await call('sendOobCode', {
           'requestType': 'PASSWORD_RESET',
@@ -368,7 +413,156 @@ void main() async {
       await signUp('alice@example.com');
     });
 
+    test('a password reset revokes what was issued in its second', () async {
+      // The clock stands still.
+      var signedUp = await signUp('alice@example.com');
+      var uid = signedUp['localId'] as String;
+      var before = (await store.user(uid))!;
+      var change = await send({
+        'requestType': 'VERIFY_AND_CHANGE_EMAIL',
+        'idToken': signedUp['idToken'],
+        'newEmail': 'mallory@example.com',
+      });
+      var reset = await send({
+        'requestType': 'PASSWORD_RESET',
+        'email': 'alice@example.com',
+      });
+      await call('resetPassword', {
+        'oobCode': reset.queryParameters['oobCode'],
+        'newPassword': 'secret2',
+      });
+      expect(
+        await error('lookup', {'idToken': signedUp['idToken']}),
+        'INVALID_ID_TOKEN',
+      );
+      expect(
+        await error('update', {'oobCode': change.queryParameters['oobCode']}),
+        'INVALID_OOB_CODE',
+      );
+      // A request that checked its token before the reset, and writes after.
+      await expectLater(
+        store.updateUser(
+          uid,
+          (u) => u.copyWith(email: 'mallory@example.com'),
+          revocations: before.revocations,
+        ),
+        throwsA(AuthException.invalidIdToken),
+      );
+      expect((await store.user(uid))!.email, 'alice@example.com');
+
+      var again = await call('signInWithPassword', {
+        'email': 'alice@example.com',
+        'password': 'secret2',
+        'returnSecureToken': true,
+      });
+      await call('lookup', {'idToken': again['idToken']});
+    });
+
+    test('email change codes of before a password reset are stale', () async {
+      var signedUp = await signUp('alice@example.com');
+      var change = await send({
+        'requestType': 'VERIFY_AND_CHANGE_EMAIL',
+        'idToken': signedUp['idToken'],
+        'newEmail': 'mallory@example.com',
+      });
+      clock = clock.add(const Duration(seconds: 2));
+      var reset = await send({
+        'requestType': 'PASSWORD_RESET',
+        'email': 'alice@example.com',
+      });
+      await call('resetPassword', {
+        'oobCode': reset.queryParameters['oobCode'],
+        'newPassword': 'secret2',
+      });
+      expect(
+        await error('update', {'oobCode': change.queryParameters['oobCode']}),
+        'INVALID_OOB_CODE',
+      );
+      await call('signInWithPassword', {
+        'email': 'alice@example.com',
+        'password': 'secret2',
+      });
+    });
+
     group('email link sign-in', () {
+      Future<Map<String, Object?>> signInByLink(String email) async {
+        var link = await send({
+          'requestType': 'EMAIL_SIGNIN',
+          'email': email,
+          'continueUrl': 'https://app.example.com/finish',
+        });
+        return call('signInWithEmailLink', {
+          'email': email,
+          'oobCode': link.queryParameters['oobCode'],
+        });
+      }
+
+      test('takes an account never verified from who made it', () async {
+        // Made by someone who does not have the email.
+        var squatter = await signUp('carol@example.com');
+        var uid = squatter['localId'] as String;
+        await store.reserveIdentity('github.com', '42', uid);
+        await store.updateUser(
+          uid,
+          (u) => u.copyWith(
+            identities: [
+              const ProviderIdentity(providerId: 'github.com', rawId: '42'),
+            ],
+          ),
+        );
+        clock = clock.add(const Duration(seconds: 2));
+
+        var response = await signInByLink('carol@example.com');
+        expect(response['localId'], uid);
+        await call('lookup', {'idToken': response['idToken']});
+        expect(
+          await error('signInWithPassword', {
+            'email': 'carol@example.com',
+            'password': 'secret1',
+          }),
+          'INVALID_LOGIN_CREDENTIALS',
+        );
+        expect(
+          await error('lookup', {'idToken': squatter['idToken']}),
+          'INVALID_ID_TOKEN',
+        );
+        expect(
+          await store.refreshToken(
+            hashToken(squatter['refreshToken'] as String),
+          ),
+          isNull,
+        );
+        expect(await store.userByIdentity('github.com', '42'), isNull);
+        await store.reserveIdentity('github.com', '42', 'another');
+      });
+
+      test('revokes the tokens its maker got in the same second', () async {
+        var squatter = await signUp('carol@example.com');
+        var response = await signInByLink('carol@example.com');
+        expect(response['localId'], squatter['localId']);
+        await call('lookup', {'idToken': response['idToken']});
+        expect(
+          await error('lookup', {'idToken': squatter['idToken']}),
+          'INVALID_ID_TOKEN',
+        );
+      });
+
+      test('keeps the password of a verified account', () async {
+        var signedUp = await signUp('carol@example.com');
+        var link = await send({
+          'requestType': 'VERIFY_EMAIL',
+          'idToken': signedUp['idToken'],
+        });
+        await call('update', {'oobCode': link.queryParameters['oobCode']});
+        clock = clock.add(const Duration(seconds: 2));
+        await signInByLink('carol@example.com');
+        await call('signInWithPassword', {
+          'email': 'carol@example.com',
+          'password': 'secret1',
+        });
+        await call('lookup', {'idToken': signedUp['idToken']});
+      });
+
       test('signs in, making the account once', () async {
         var link = await send({
           'requestType': 'EMAIL_SIGNIN',

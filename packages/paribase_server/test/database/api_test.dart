@@ -501,6 +501,56 @@ void apiTests(
     });
   });
 
+  test('a path has 20 keys at most', () async {
+    var path = ['users', for (var i = 1; i < 20; i++) 'a'].join('/');
+    var ok = await client.patch(Uri.parse('/.json'), body: '{"$path": 1}');
+    expect(ok.statusCode, 200);
+    for (var response in [
+      await client.patch(Uri.parse('/.json'), body: '{"$path/a": 1}'),
+      await client.get(Uri.parse('/$path/a.json')),
+    ]) {
+      expect(response.statusCode, 400);
+      expect(response.body, contains('20 keys'));
+    }
+  });
+
+  test('data has 20 keys at most, with those of its path', () async {
+    Object? nested(int keys) {
+      Object? value = 1;
+      for (var i = 0; i < keys; i++) {
+        value = {'a': value};
+      }
+      return value;
+    }
+
+    // At the limit, in a document, a table and a list of paths.
+    expect(await put('/deep/a.json', nested(18)), hasStatus(200));
+    expect(await put('/deep/a.json', nested(18)), hasStatus(200));
+    expect(await put('/deep.json', nested(19)), hasStatus(200));
+    expect(await patch('/deep.json', {'a/a': nested(17)}), hasStatus(200));
+
+    var path = ['deep', for (var i = 1; i < 20; i++) 'a'].join('/');
+    for (var response in [
+      await put('/deep/a.json', nested(19)),
+      await put('/deep.json', nested(20)),
+      await put('/deep/a.json', nested(200)),
+      await patch('/deep.json', {'b': 1, 'a/a': nested(18)}),
+      await client.post(Uri.parse('/$path.json'), body: '1'),
+    ]) {
+      expect(response.statusCode, 400);
+      expect(response.body, contains('20 keys'));
+    }
+    expect((await client.get(Uri.parse('/deep/b.json'))).body, 'null');
+  });
+
+  test('a PATCH may name paths whose keys start alike', () async {
+    var response = await client.patch(
+      Uri.parse('/users.json'),
+      body: '{"a/b": 1, "a-c/b": 2, "ab": {"c": 3}, "a/b!": 4, "a/bc": 5}',
+    );
+    expect(response.statusCode, 200);
+  });
+
   test('PATCH must not name a path and its ancestor', () async {
     expect(
       await patch('/users.json', {'alice': 1, 'alice/name': 'Alice'}),
@@ -510,10 +560,33 @@ void apiTests(
         'in the same update.',
       ),
     );
+    // Whichever comes first.
+    expect(
+      await patch('/users.json', {'alice/name': 'Alice', 'alice': 1}),
+      isError(
+        400,
+        'Path /users/alice is an ancestor of /users/alice/name '
+        'in the same update.',
+      ),
+    );
+    expect(
+      await patch('/users.json', {'alice/name': 'Alice', '/alice/name': 'Al'}),
+      isError(400),
+    );
     expect(await patch('/users.json', 'text'), isError(400));
     expect(await patch('/users.json', {}), isError(400));
     expect(await patch('/users.json', {'a.b': 1}), isError(400));
     expect(await get('/users.json'), isNull);
+  });
+
+  test('PATCH of many paths does not hold up the server', () async {
+    // Compared with one another, they took 27 seconds.
+    var stopwatch = Stopwatch()..start();
+    var response = await patch('/users/alice.json', {
+      for (var i = 0; i < 20000; i++) 'k$i': 1,
+    });
+    expect(response, hasStatus(200));
+    expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
   });
 
   test('DELETE removes the value at every depth', () async {

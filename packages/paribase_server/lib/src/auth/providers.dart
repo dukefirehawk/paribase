@@ -227,6 +227,12 @@ class OidcProvider implements IdentityProvider {
   Map<String, JsonWebKey> _keys = const {};
   DateTime? _fetchedAt;
   DateTime? _keysFetchedAt;
+  DateTime? _keysFailedAt;
+  Future<void>? _fetchingKeys;
+
+  /// How long keys are still used after [cacheLifetime] while the provider
+  /// cannot be reached, so that its outages do not stop sign-ins.
+  final Duration staleLifetime;
 
   OidcProvider(
     this.id, {
@@ -235,6 +241,7 @@ class OidcProvider implements IdentityProvider {
     required this.client,
     this.otherIssuers = const {},
     this.cacheLifetime = const Duration(hours: 1),
+    this.staleLifetime = const Duration(hours: 6),
   });
 
   Future<Map<String, Object?>> _document() async {
@@ -260,26 +267,62 @@ class OidcProvider implements IdentityProvider {
     return Uri.parse(value);
   }
 
-  /// The key of [kid], read again from the provider once a minute at most
-  /// when it is unknown, as when the provider rotated its keys.
+  /// The key of [kid]. The keys are read again from the provider after
+  /// [cacheLifetime], so that one it withdrew is no longer accepted, and once
+  /// a minute at most when [kid] is unknown, as when it rotated them. When
+  /// they cannot be read, a known key is used for [staleLifetime] more, and
+  /// they are tried again after a minute.
   Future<JsonWebKey?> _key(String? kid) async {
     var key = _keys[kid];
-    if (key != null) return key;
     var fetched = _keysFetchedAt;
-    if (fetched != null &&
-        DateTime.now().difference(fetched) < const Duration(minutes: 1)) {
+    if (fetched != null) {
+      var age = DateTime.now().difference(fetched);
+      if (key != null && age < cacheLifetime) return key;
+      if (key == null && age < const Duration(minutes: 1)) return null;
+    }
+    var usable =
+        key != null &&
+        fetched != null &&
+        DateTime.now().difference(fetched) < cacheLifetime + staleLifetime;
+    var failed = _keysFailedAt;
+    if (usable &&
+        failed != null &&
+        DateTime.now().difference(failed) < const Duration(minutes: 1)) {
+      return key;
+    }
+    try {
+      // Sign-ins at the same time wait for the same answer.
+      await (_fetchingKeys ??= _fetchKeys().whenComplete(
+        () => _fetchingKeys = null,
+      ));
+    } on AuthException {
+      _keysFailedAt = DateTime.now();
+      if (usable) return key;
+      rethrow;
+    }
+    return _keys[kid];
+  }
+
+  /// The key of [json], or `null` if it is of a kind that is not supported,
+  /// such as `OKP`, which must not stop the others from being read.
+  static JsonWebKey? _parse(Map json) {
+    try {
+      return JsonWebKey.fromJson(Map<String, dynamic>.from(json));
+    } catch (_) {
       return null;
     }
+  }
+
+  Future<void> _fetchKeys() async {
     var set = await _getJson(client, _endpoint(await _document(), 'jwks_uri'));
-    _keysFetchedAt = DateTime.now();
+    var listed = set['keys'];
     _keys = {
-      for (var json in set['keys'] as List? ?? const [])
-        if ((json as Map)['use'] != 'enc')
-          '${json['kid']}': JsonWebKey.fromJson(
-            Map<String, dynamic>.from(json),
-          )!,
+      for (var json in listed is List ? listed : const [])
+        if (json is Map && json['use'] != 'enc')
+          '${json['kid']}': ?_parse(json),
     };
-    return _keys[kid];
+    _keysFetchedAt = DateTime.now();
+    _keysFailedAt = null;
   }
 
   /// The profile of an ID token of this provider, of one of the client ids,
@@ -463,7 +506,44 @@ class GitHubProvider implements IdentityProvider {
     if (accessToken == null) {
       throw invalidIdpResponse('github.com needs an access_token');
     }
+    await _checkApp(accessToken);
     return profileOf(accessToken);
+  }
+
+  /// Checks that [accessToken] was issued to this app. Otherwise, another app
+  /// its user signed in to could sign in here as them. GitHub tells only the
+  /// app itself, by its client secret.
+  Future<void> _checkApp(String accessToken) async {
+    var secret = settings.clientSecret;
+    if (secret == null || secret.isEmpty) {
+      throw invalidIdpResponse(
+        'github.com needs its client_secret to check an access_token',
+      );
+    }
+    var app = Uri.encodeComponent(settings.clientId);
+    http.Response response;
+    try {
+      response = await client
+          .post(
+            Uri.parse('$apiUrl/applications/$app/token'),
+            headers: {
+              'authorization':
+                  'Basic '
+                  '${base64.encode(utf8.encode('${settings.clientId}:$secret'))}',
+              'accept': 'application/vnd.github+json',
+              'content-type': 'application/json',
+            },
+            body: jsonEncode({'access_token': accessToken}),
+          )
+          .timeout(_timeout);
+    } catch (_) {
+      throw invalidIdpResponse('the provider could not be reached');
+    }
+    // 404 is a token that is not valid, or not of this app.
+    if (response.statusCode == 404 || response.statusCode == 422) {
+      throw invalidIdpResponse('access token of another client, or invalid');
+    }
+    _json(response, Uri.parse(apiUrl));
   }
 
   /// The user of [accessToken], and its primary verified email, read from

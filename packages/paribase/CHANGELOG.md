@@ -1,5 +1,17 @@
 # Change Log
 
+## 1.0.4
+
+### New in 1.0.4
+
+* **Dependencies:** Requires Dart 3.14 or later, as `angel3_client` 10.1 does, and `http` 1.7.
+
+### Fixes in 1.0.4
+
+* **Database:** A stream over server-sent events goes on after the server, or a proxy in front of it, answers with an error that passes (`5xx` or `429`), as while the server restarts. It ended with the error.
+* **Database:** A stream that cannot reconnect for about half an hour goes on waiting between attempts, where it then tried again and again without a wait.
+* **Database:** A stream over a WebSocket goes on after the server answers that it cannot serve it now (`503`), as while the database restarts. It ended with the error.
+
 ## 1.0.3
 
 ### New in 1.0.3

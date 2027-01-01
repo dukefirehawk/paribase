@@ -144,6 +144,14 @@ class ParibaseDatabase {
 
 const _none = Object();
 
+/// How long to wait before reconnecting after [failures] failed attempts: it
+/// doubles from a second up to [max].
+Duration reconnectDelay(int failures, Duration max) {
+  // Bounded, as a power of two of more failures would overflow, to no wait.
+  var delay = Duration(seconds: 1 << min(failures, 20));
+  return delay < max ? delay : max;
+}
+
 /// A query of the children of a path (see the server's `docs/api-spec.md`,
 /// 4.2). Its children are returned as an object, whose order is not
 /// significant.
@@ -386,7 +394,13 @@ class DatabaseReference extends Query {
         return;
       }
       if (response.statusCode != 200) {
-        var body = await response.stream.bytesToString();
+        String body;
+        try {
+          body = await response.stream.bytesToString();
+        } catch (_) {
+          // The connection was lost.
+          return reconnect();
+        }
         String? message;
         try {
           message = '${(jsonDecode(body) as Map)['error']}';
@@ -401,11 +415,12 @@ class DatabaseReference extends Query {
             return connect();
           }
         }
-        controller.addError(
-          response.statusCode == 401 && message == 'Permission denied'
-              ? const PermissionDeniedException()
-              : DatabaseException(response.statusCode, message),
-        );
+        var error = response.statusCode == 401 && message == 'Permission denied'
+            ? const PermissionDeniedException()
+            : DatabaseException(response.statusCode, message);
+        // The server, or a proxy in front of it, failed: again later.
+        if (error.isTransient) return reconnect();
+        controller.addError(error);
         await controller.close();
         return;
       }
@@ -459,13 +474,9 @@ class DatabaseReference extends Query {
 
     reconnect = () async {
       if (cancelled) return;
-      var delay = Duration(
-        milliseconds: min(
-          1000 * pow(2, failures++).toInt(),
-          _database.maxReconnectDelay.inMilliseconds,
-        ),
+      await Future<void>.delayed(
+        reconnectDelay(failures++, _database.maxReconnectDelay),
       );
-      await Future<void>.delayed(delay);
       await connect();
     };
 

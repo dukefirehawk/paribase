@@ -24,6 +24,19 @@ class FakeProvider {
         ({Map<String, Object?> claims, String challenge, String redirectUri})
       >{};
 
+  /// Whether [key] is no longer published.
+  var keyWithdrawn = false;
+
+  /// More keys it publishes, before [key].
+  final otherKeys = <Map<String, Object?>>[];
+
+  /// Whether its keys cannot be read, and how often they were asked for.
+  var keysFail = false;
+  var keyRequests = 0;
+
+  /// GitHub's access tokens that were issued to another app.
+  final foreignTokens = <String>{};
+
   /// GitHub's users, by access token.
   final githubUsers = <String, Map<String, Object?>>{};
   final githubEmails = <String, List<Map<String, Object?>>>{};
@@ -111,8 +124,14 @@ class FakeProvider {
           'jwks_uri': '$base/oidc/jwks',
         };
       case '/oidc/jwks':
+        keyRequests++;
+        if (keysFail) {
+          request.response.statusCode = 503;
+          await request.response.close();
+          return;
+        }
         body = {
-          'keys': [key.publicJwk],
+          'keys': [...otherKeys, if (!keyWithdrawn) key.publicJwk],
         };
       case '/oidc/token' || '/github/login/oauth/access_token':
         var form = Uri.splitQueryString(
@@ -141,6 +160,22 @@ class FakeProvider {
             'id_token': idToken(sub, claims: issued.claims),
             'token_type': 'Bearer',
           };
+        }
+      case '/github/api/applications/$clientId/token':
+        var token = (jsonDecode(
+          await utf8.decoder.bind(request).join(),
+        ) as Map)['access_token'];
+        var basic = base64.encode(utf8.encode('$clientId:$clientSecret'));
+        if (request.method != 'POST' ||
+            request.headers.value('authorization') != 'Basic $basic') {
+          status = 401;
+          body = {'message': 'Bad credentials'};
+        } else if (!githubUsers.containsKey(token) ||
+            foreignTokens.contains(token)) {
+          status = 404;
+          body = {'message': 'Not Found'};
+        } else {
+          body = {'token': token};
         }
       case '/github/api/user' || '/github/api/user/emails':
         var token = (request.headers.value('authorization') ?? '').replaceFirst(

@@ -3,6 +3,17 @@ import 'dart:async';
 import 'package:paribase_server/src/database/database.dart';
 import 'package:paribase_server/src/database/values.dart';
 
+/// Users whose status cannot be read once [failing] is set.
+class FailingUsers extends MemoryUserStatuses {
+  var failing = false;
+
+  @override
+  Future<UserStatus?> status(String uid) async {
+    if (failing) throw StateError('The database is away.');
+    return super.status(uid);
+  }
+}
+
 /// The tree in memory, to test the API without a database.
 ///
 /// Its streams send a `put` of the whole value at their path whenever it

@@ -54,7 +54,7 @@ auth:
   admin_keys: []
   # Identity providers users sign in with (docs/auth-spec.md, 5.13): google.com,
   # github.com, or oidc.<name> of any OpenID Connect provider. A client secret
-  # is only needed for redirect sign-ins, and can be given by
+  # is needed for redirect sign-ins and for GitHub, and can be given by
   # PARIBASE_AUTH_<ID>_CLIENT_SECRET (PARIBASE_AUTH_GOOGLE_COM_CLIENT_SECRET).
   providers: {}
   #   google.com:
@@ -74,8 +74,12 @@ auth:
     failed_sign_ins_per_email_per_hour: 10
     send_oob_code_per_email_per_hour: 5
     send_oob_code_per_ip_per_hour: 20
-    # Behind a proxy, the client's IP is the first of X-Forwarded-For.
+    # Behind a proxy, take the client's IP from X-Forwarded-For.
     trust_x_forwarded_for: false
+    # How many proxies are in front of the server. Each adds the IP it was
+    # called from to the end of X-Forwarded-For, so the client's is this many
+    # from the end: what is before it can be forged.
+    trusted_proxies: 1
   # Emails of password resets, email verification and email links. Without a
   # transport, those endpoints answer OPERATION_NOT_ALLOWED. `log` writes the
   # emails to the log instead of sending them, for development.

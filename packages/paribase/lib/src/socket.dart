@@ -15,14 +15,26 @@ enum StreamTransport {
 /// Whether the code runs in a browser.
 const _inBrowser = bool.fromEnvironment('dart.library.js_interop');
 
+/// A stream of a [_StreamSocket].
+class _SocketStream {
+  final String path;
+  final StreamController<DatabaseEvent> controller;
+
+  /// How often the server could not serve it since its last event, and the
+  /// next try.
+  var failures = 0;
+  Timer? retry;
+
+  _SocketStream(this.path, this.controller);
+}
+
 /// The WebSocket that carries the streams of a [ParibaseDatabase], opened
 /// with the first stream and closed a while after the last.
 class _StreamSocket {
   final ParibaseDatabase _database;
 
   /// The streams, by the id of their subscription, and their paths.
-  final _streams =
-      <String, ({String path, StreamController<DatabaseEvent> controller})>{};
+  final _streams = <String, _SocketStream>{};
   var _next = 0;
 
   WebSocketChannel? _channel;
@@ -47,7 +59,7 @@ class _StreamSocket {
   /// Follows [path] with [controller], and returns the subscription's id.
   String subscribe(String path, StreamController<DatabaseEvent> controller) {
     var id = 's${_next++}';
-    _streams[id] = (path: path, controller: controller);
+    _streams[id] = _SocketStream(path, controller);
     _idle?.cancel();
     if (_channel == null) {
       _connect();
@@ -58,7 +70,9 @@ class _StreamSocket {
   }
 
   void unsubscribe(String id) {
-    if (_streams.remove(id) == null) return;
+    var stream = _streams.remove(id);
+    if (stream == null) return;
+    stream.retry?.cancel();
     if (_ready) _send({'type': 'unsubscribe', 'id': id});
     if (_streams.isEmpty) {
       _idle?.cancel();
@@ -102,6 +116,7 @@ class _StreamSocket {
     // The server handles messages in order: these come after the credential.
     _ready = true;
     for (var MapEntry(key: id, value: stream) in _streams.entries) {
+      stream.retry?.cancel();
       _send({'type': 'subscribe', 'id': id, 'path': stream.path});
     }
   }
@@ -156,6 +171,7 @@ class _StreamSocket {
     switch (json['type']) {
       case 'put' || 'patch':
         _failures = 0;
+        stream?.failures = 0;
         stream?.controller.add(
           DatabaseEvent(
             json['type'] as String,
@@ -171,7 +187,9 @@ class _StreamSocket {
         var error = status == 401 && text == 'Permission denied'
             ? const PermissionDeniedException()
             : DatabaseException(status, text);
-        if (id != null) {
+        if (stream != null && error.isTransient) {
+          _resubscribe(id!, stream);
+        } else if (id != null) {
           _end(id, error);
         } else {
           _failAll(error);
@@ -190,10 +208,25 @@ class _StreamSocket {
     }
   }
 
+  /// Subscribes [stream] again after a while, as the server could not serve it
+  /// now: its database restarts, for example.
+  void _resubscribe(String id, _SocketStream stream) {
+    stream.retry?.cancel();
+    stream.retry = Timer(
+      reconnectDelay(stream.failures++, _database.maxReconnectDelay),
+      () {
+        // Without a connection, the next one subscribes every stream.
+        if (!_ready || _streams[id] != stream) return;
+        _send({'type': 'subscribe', 'id': id, 'path': stream.path});
+      },
+    );
+  }
+
   /// Ends the stream [id] with [error].
   void _end(String? id, Object error) {
     var stream = _streams.remove(id);
     if (stream == null) return;
+    stream.retry?.cancel();
     stream.controller.addError(error);
     stream.controller.close();
   }
@@ -223,14 +256,11 @@ class _StreamSocket {
 
   void _reconnect() {
     if (_disposed || _streams.isEmpty) return;
-    var delay = Duration(
-      milliseconds: min(
-        1000 * pow(2, _failures++).toInt(),
-        _database.maxReconnectDelay.inMilliseconds,
-      ),
-    );
     _retry?.cancel();
-    _retry = Timer(delay, _connect);
+    _retry = Timer(
+      reconnectDelay(_failures++, _database.maxReconnectDelay),
+      _connect,
+    );
   }
 
   void _close() {

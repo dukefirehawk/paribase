@@ -1,5 +1,5 @@
 name: paribase
-version: 1.0.3
+version: 1.0.4
 description: Dart client of the PariBase server's database and Auth APIs
 homepage: https://github.com/dukefirehawk/paribase
 repository: https://github.com/dukefirehawk/paribase/tree/main/packages/paribase
@@ -7,11 +7,11 @@ issue_tracker: https://github.com/dukefirehawk/paribase/issues
 
 resolution: workspace
 environment:
-  sdk: '>=3.13.0 <4.0.0'
+  sdk: '>=3.14.0 <4.0.0'
 dependencies:
-  angel3_client: ^10.0.1
-  http: ^1.6.0
+  angel3_client: ^10.1.1
+  http: ^1.7.0
   web_socket_channel: ^3.0.3
 dev_dependencies:
-  lints: ^6.0.0
-  test: ^1.31.0
+  lints: ^6.1.0
+  test: ^1.34.0

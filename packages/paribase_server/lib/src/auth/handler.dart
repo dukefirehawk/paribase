@@ -315,9 +315,10 @@ class AuthApi {
           passwordUpdatedAt: now.millisecondsSinceEpoch,
           provider: 'password',
         ),
+        revocations: user.revocations,
       );
     } catch (_) {
-      if (changesEmail) await _store.releaseEmail(normalized, user.uid);
+      if (changesEmail) await _store.unreserveEmail(normalized, user.uid);
       rethrow;
     }
     if (changesEmail && user.email != null) {
@@ -384,6 +385,8 @@ class AuthApi {
             ? rehash
             : u.passwordHash,
       ),
+      revocations: user.revocations,
+      revoked: AuthException.invalidLoginCredentials,
     );
 
     return {
@@ -524,8 +527,13 @@ class AuthApi {
     var changesEmail = newEmail != null && newEmail != user.email;
     var now = _now();
     // Disabling a user stops its tokens at once, not when they expire.
-    var revokes =
-        changesEmail || hash != null || disable == true || validSince != null;
+    var revokesAll = changesEmail || hash != null || disable == true;
+    var revokes = revokesAll || validSince != null;
+    // An admin can revoke the tokens issued before a time in the past. A time
+    // of a few seconds ago is that of the request.
+    if (validSince != null && validSince >= epochSeconds(now) - 5) {
+      revokesAll = true;
+    }
     validSince ??= revokes ? epochSeconds(now) : null;
     if (changesEmail) await _store.reserveEmail(newEmail, user.uid);
     AuthUser updated;
@@ -547,6 +555,7 @@ class AuthApi {
               ? null
               : photoUrl ?? u.photoUrl,
           validSince: validSince,
+          revokesAll: revokesAll,
           identities: unlinked.isEmpty
               ? null
               : [
@@ -575,15 +584,20 @@ class AuthApi {
           next = next.copyWith(provider: 'password');
         }
         return next;
-      });
+      }, revocations: admin ? null : user.revocations);
     } catch (_) {
-      if (changesEmail) await _store.releaseEmail(newEmail, user.uid);
+      if (changesEmail) await _store.unreserveEmail(newEmail, user.uid);
       rethrow;
     }
     if (changesEmail && user.email != null) {
       await _store.releaseEmail(user.email!, user.uid);
     }
-    if (revokes) await _store.deleteRefreshTokens(user.uid);
+    if (revokes) {
+      await _store.deleteRefreshTokens(
+        user.uid,
+        createdBefore: revokesAll ? null : validSince,
+      );
+    }
     for (var identity in user.identities) {
       if (unlinked.contains(identity.providerId)) {
         await _store.releaseIdentity(
@@ -652,6 +666,8 @@ class AuthApi {
     user = await _store.updateUser(
       user.uid,
       (u) => u.copyWith(lastRefreshAt: now.millisecondsSinceEpoch),
+      revocations: stored.revocations,
+      revoked: AuthException.tokenExpired,
     );
     var idToken = _idToken(
       user,
@@ -686,6 +702,7 @@ class AuthApi {
         authTime: authTime,
         signInProvider: signInProvider,
         claims: sessionClaims,
+        revocations: user.revocations,
       ),
     );
     return {
@@ -712,6 +729,7 @@ class AuthApi {
     signInProvider: signInProvider,
     userClaims: {...user.tokenClaims, ...sessionClaims},
     identities: user.tokenIdentities,
+    revocations: user.revocations,
     now: _now(),
   );
 
@@ -725,7 +743,8 @@ class AuthApi {
     var user =
         await _store.user(claims['sub'] as String) ??
         (throw AuthException.userNotFound);
-    if ((claims['iat'] as int) < user.validSince) {
+    if ((claims['iat'] as int) < user.validSince ||
+        revocationsOf(claims) < user.revocations) {
       throw AuthException.invalidIdToken;
     }
     if (user.disabled) throw AuthException.userDisabled;
@@ -777,9 +796,14 @@ class AuthApi {
 
   String _ip(RequestContext req) {
     if (config.rateLimits.trustForwardedFor) {
-      var forwarded = req.headers?.value('x-forwarded-for');
-      if (forwarded != null && forwarded.isNotEmpty) {
-        return forwarded.split(',').first.trim();
+      // The header can come more than once: together, they are one list.
+      var ips = [
+        for (var header in req.headers?['x-forwarded-for'] ?? const <String>[])
+          for (var ip in header.split(','))
+            if (ip.trim().isNotEmpty) ip.trim(),
+      ];
+      if (ips.isNotEmpty) {
+        return ips[max(0, ips.length - config.rateLimits.trustedProxies)];
       }
     }
     return req.ip;

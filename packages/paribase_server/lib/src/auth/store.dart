@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 
+import '../config/plugins/rethinkdb.dart' show ConnectionKeeper;
 import 'errors.dart';
 import 'users.dart';
 
@@ -37,6 +38,9 @@ class OobCode {
   final int createdAt;
   final int expiresAt;
 
+  /// The user's `revocations` when it was made.
+  final int revocations;
+
   const OobCode({
     required this.requestType,
     this.uid,
@@ -44,6 +48,7 @@ class OobCode {
     this.newEmail,
     required this.createdAt,
     required this.expiresAt,
+    this.revocations = 0,
   });
 
   Map<String, Object?> toDocument(String id) => {
@@ -54,6 +59,7 @@ class OobCode {
     'newEmail': ?newEmail,
     'createdAt': createdAt,
     'expiresAt': expiresAt,
+    'revocations': revocations,
   };
 
   factory OobCode.fromDocument(Map document) => OobCode(
@@ -63,6 +69,7 @@ class OobCode {
     newEmail: document['newEmail'] as String?,
     createdAt: (document['createdAt'] as num).toInt(),
     expiresAt: (document['expiresAt'] as num).toInt(),
+    revocations: (document['revocations'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -83,19 +90,26 @@ class StoredRefreshToken {
   /// it is refreshed to.
   final Map<String, Object?> claims;
 
+  /// The user's `revocations` when it was made.
+  final int revocations;
+
   const StoredRefreshToken({
     required this.uid,
     required this.createdAt,
     required this.authTime,
     required this.signInProvider,
     this.claims = const {},
+    this.revocations = 0,
   });
 }
 
 /// The users of the Auth API, in RethinkDB tables whose names start with
 /// `_auth_`, which the database API does not serve.
 class AuthStore {
-  final Connection connection;
+  final Connection _connection;
+
+  /// The connection given, or the one that replaced it.
+  Connection get connection => ConnectionKeeper.currentOf(_connection);
   final RethinkDb r;
   final String database;
 
@@ -104,7 +118,7 @@ class AuthStore {
   final int maxAttempts;
 
   AuthStore(
-    this.connection,
+    this._connection,
     this.r, {
     required this.database,
     this.maxAttempts = 20,
@@ -187,6 +201,14 @@ class AuthStore {
         .run(connection);
   }
 
+  /// Undoes [reserveEmail] when the write that needed it failed, unless
+  /// [email] is the one [uid] has: it was the user's before, or another
+  /// request gave it to them meanwhile.
+  Future<void> unreserveEmail(String email, String uid) async {
+    if ((await user(uid))?.email == email) return;
+    await releaseEmail(email, uid);
+  }
+
   /// Writes the new [user], reserving its email first. Throws
   /// [AuthException.emailExists] if another user has the email, and returns
   /// `null` if a user of its uid exists.
@@ -201,14 +223,14 @@ class AuthStore {
         if ((result['first_error'] as String? ?? '').startsWith(
           'Duplicate primary key',
         )) {
-          if (email != null) await releaseEmail(email, user.uid);
+          if (email != null) await unreserveEmail(email, user.uid);
           return null;
         }
         throw StateError('RethinkDB write failed: ${result['first_error']}');
       }
       return user;
     } catch (_) {
-      if (email != null) await releaseEmail(email, user.uid);
+      if (email != null) await unreserveEmail(email, user.uid);
       rethrow;
     }
   }
@@ -216,14 +238,22 @@ class AuthStore {
   /// Replaces the user [uid] by `change(user)`, atomically: if the user was
   /// changed after it was read, it is read again and [change] run again.
   /// Throws [AuthException.userNotFound] if there is no such user.
+  ///
+  /// For a change that a token, code or password allows, [revocations] is
+  /// that of the user when it was checked: if the user's tokens were revoked
+  /// since, as by a password reset, nothing is changed, and [revoked] thrown.
   Future<AuthUser> updateUser(
     String uid,
-    FutureOr<AuthUser> Function(AuthUser user) change,
-  ) async {
+    FutureOr<AuthUser> Function(AuthUser user) change, {
+    int? revocations,
+    AuthException revoked = AuthException.invalidIdToken,
+  }) async {
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
       var old = await _table('users').get(uid).run(connection) as Map?;
       if (old == null) throw AuthException.userNotFound;
-      var updated = await change(AuthUser.fromDocument(old));
+      var user = AuthUser.fromDocument(old);
+      if (revocations != null && user.revocations > revocations) throw revoked;
+      var updated = await change(user);
       var result =
           await _table('users')
                   .get(uid)
@@ -325,6 +355,17 @@ class AuthStore {
         .run(connection);
   }
 
+  /// Undoes [reserveIdentity] when the write that needed it failed, unless
+  /// [uid] has the identity, as another request linked it meanwhile.
+  Future<void> unreserveIdentity(
+    String providerId,
+    String rawId,
+    String uid,
+  ) async {
+    if ((await user(uid))?.identityOf(providerId)?.rawId == rawId) return;
+    await releaseIdentity(providerId, rawId, uid);
+  }
+
   /// Keeps what a redirect sign-in needs until it returns, by the hash of
   /// its session id.
   Future<void> saveIdpSession(String hash, Map<String, Object?> session) async {
@@ -343,6 +384,18 @@ class AuthStore {
     return Map<String, Object?>.from(
       (changes.first as Map)['old_val'] as Map? ?? const {},
     );
+  }
+
+  /// Deletes the sessions that have expired.
+  Future<void> deleteExpiredIdpSessions({DateTime? now}) =>
+      _deleteExpired('idp_sessions', now);
+
+  Future<void> _deleteExpired(String table, DateTime? now) async {
+    var time = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    await _table(table)
+        .filter((row) => row('expiresAt').lt(time))
+        .delete()
+        .run(connection);
   }
 
   /// Deletes [user], its email, its identities and its refresh tokens.
@@ -364,6 +417,7 @@ class AuthStore {
           'authTime': token.authTime,
           'signInProvider': token.signInProvider,
           'claims': token.claims,
+          'revocations': token.revocations,
         })
         .run(connection);
   }
@@ -377,13 +431,18 @@ class AuthStore {
       authTime: (row['authTime'] as num).toInt(),
       signInProvider: row['signInProvider'] as String,
       claims: Map<String, Object?>.from(row['claims'] as Map? ?? const {}),
+      revocations: (row['revocations'] as num?)?.toInt() ?? 0,
     );
   }
 
   /// Revokes every refresh token of [uid].
-  Future<void> deleteRefreshTokens(String uid) async {
-    await _table('refresh_tokens')
-        .getAll(uid, {'index': 'uid'})
+  /// Deletes the refresh tokens of [uid], or those [createdBefore] a time, in
+  /// seconds since the epoch.
+  Future<void> deleteRefreshTokens(String uid, {int? createdBefore}) async {
+    var tokens = _table('refresh_tokens').getAll(uid, {'index': 'uid'});
+    await (createdBefore == null
+            ? tokens
+            : tokens.filter((row) => row('createdAt').lt(createdBefore)))
         .delete()
         .run(connection);
   }
@@ -411,13 +470,8 @@ class AuthStore {
   }
 
   /// Deletes the codes that have expired.
-  Future<void> deleteExpiredOobCodes({DateTime? now}) async {
-    var time = (now ?? DateTime.now()).millisecondsSinceEpoch;
-    await _table('oob_codes')
-        .filter((row) => row('expiresAt').lt(time))
-        .delete()
-        .run(connection);
-  }
+  Future<void> deleteExpiredOobCodes({DateTime? now}) =>
+      _deleteExpired('oob_codes', now);
 
   var _hits = 0;
 

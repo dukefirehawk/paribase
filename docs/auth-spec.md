@@ -161,10 +161,13 @@ An ID token is a JWT signed with RS256, with a `kid` header, valid for `auth.id_
 
 ### 3.3 Revocation
 
-Each user has `validSince`, in seconds since the epoch. Changing the password or the email, or revoking the user's tokens, sets it to the current time. Then:
+Each user has `validSince`, in seconds since the epoch. Changing the password or the email, or revoking the user's tokens, sets it to the current time, and adds one to the user's `revocations`. Tokens carry the `revocations` of when they were issued (ID tokens as `firebase.revocations`, left out while it is 0), as seconds alone would leave the tokens issued in the second of the revocation valid. Then:
 
-- refresh tokens created before `validSince` are rejected with `TOKEN_EXPIRED`;
-- ID tokens whose `iat` is before `validSince` are rejected wherever PariBase verifies them (`INVALID_ID_TOKEN` here, `401` in the database API).
+- refresh tokens created before `validSince`, or with fewer `revocations` than the user, are rejected with `TOKEN_EXPIRED`;
+- ID tokens whose `iat` is before `validSince`, or with fewer `revocations` than the user, are rejected wherever PariBase verifies them (`INVALID_ID_TOKEN` here, `401` in the database API);
+- a request that checked its token, code or password before the revocation, and writes after it, changes nothing.
+
+A `validSince` that an admin sets to a time in the past (more than 5 seconds ago) leaves `revocations` as it is, so that the ID and refresh tokens issued after that time go on working.
 
 The response that changes the password gives the client new tokens, so it stays signed in.
 
@@ -202,7 +205,7 @@ The users are stored in RethinkDB, in tables whose names start with `_`. The dat
 
 | Table | Primary key | Holds |
 |---|---|---|
-| `_auth_users` | `id`: the uid | `email`, `passwordHash`, `displayName`, `photoUrl`, `emailVerified`, `disabled`, `customClaims`, `provider`, `validSince`, `createdAt`, `lastLoginAt`, `lastRefreshAt`, `passwordUpdatedAt` |
+| `_auth_users` | `id`: the uid | `email`, `passwordHash`, `displayName`, `photoUrl`, `emailVerified`, `disabled`, `customClaims`, `provider`, `validSince`, `revocations`, `createdAt`, `lastLoginAt`, `lastRefreshAt`, `passwordUpdatedAt` |
 | `_auth_emails` | `id`: the stored form of the email | `uid` |
 | `_auth_refresh_tokens` | `id`: the SHA-256 of the token, in hex | `uid`, `createdAt`, `authTime`, `signInProvider`, and `claims`: the custom claims of the custom token of the sign-in |
 | `_auth_rate_limits` | `id`: `<limit>:<key>:<window>` | `count`, `expiresAt`. A hit increments its window's count atomically, with `get(id).replace(…)`; windows that have ended are deleted now and then. |
@@ -346,13 +349,13 @@ The body is `{identifier, continueUri}`. The response is `{kind, registered: fal
 | Endpoint | Body | Effect | Response |
 |---|---|---|---|
 | `accounts:resetPassword` | `{oobCode}` | Checks a code of any type, without using it, as the SDKs' `checkActionCode` and `verifyPasswordResetCode` do | `{kind, email, requestType, newEmail?}` |
-| `accounts:resetPassword` | `{oobCode, newPassword}` | Sets the password, uses the code, verifies the email, sets `validSince` and revokes the refresh tokens | `{kind, email, requestType: "PASSWORD_RESET"}` |
+| `accounts:resetPassword` | `{oobCode, newPassword}` | Sets the password, uses the code, verifies the email, sets `validSince` and revokes the refresh tokens. An account whose email was never verified also loses its identity providers, as whoever made it may not have the email; its user links them again. | `{kind, email, requestType: "PASSWORD_RESET"}` |
 | `accounts:update` | `{oobCode}` | Verifies the email, or changes it (which sets `validSince` and revokes the refresh tokens), and uses the code | `{kind, localId, email, emailVerified: true}` |
-| `accounts:signInWithEmailLink` | `{email, oobCode}` | Signs in, creating the account if there is none, with `emailVerified: true`. The email must be the one the link was sent to. | `{kind, localId, email, isNewUser, …tokens}`, with the tokens always, as the SDKs do not send `returnSecureToken` |
+| `accounts:signInWithEmailLink` | `{email, oobCode}` | Signs in, creating the account if there is none, with `emailVerified: true`. The email must be the one the link was sent to. An account whose email was never verified loses its password, identity providers and sessions, as whoever made it may not have the email. | `{kind, localId, email, isNewUser, …tokens}`, with the tokens always, as the SDKs do not send `returnSecureToken` |
 
 An account made by an email link has an email and no password, and its provider is `password`, as in Firebase. Linking an email link to a signed-in user (`signInWithEmailLink` with an `idToken`) is not supported yet: it is `OPERATION_NOT_ALLOWED`.
 
-The errors are `INVALID_OOB_CODE` and `EXPIRED_OOB_CODE`.
+The errors are `INVALID_OOB_CODE` and `EXPIRED_OOB_CODE`. A code that resets the password or changes the email is `INVALID_OOB_CODE` once the user's tokens were revoked after it was made, as by a change of password.
 
 ### 5.10 `securetoken…/v1/token`
 
@@ -379,7 +382,7 @@ Recent SDKs may call endpoints beyond these, depending on their version and the 
 - `v2/passwordPolicy`;
 - `v2/recaptchaConfig`.
 
-Which ones each supported SDK makes in emulator mode is found by the tests of [10](#10-testing). The Firebase JS SDK 13.3.0 makes none of them in the flows of phase A. Any found later is answered with what lets the SDK go on:
+Which ones each supported SDK makes in emulator mode is found by the tests of [10](#10-testing). The Firebase JS SDK 13.5.1 makes none of them in the flows of phase A. Any found later is answered with what lets the SDK go on:
 - a configuration listing `auth.allowed_origins`' hosts;
 - the policy of `auth.password_min_length`;
 - reCAPTCHA off.
@@ -408,7 +411,7 @@ The fields of `accounts:update` that only admin requests can have (`INSUFFICIENT
 |---|---|
 | `disableUser` | Disables (`true`) or enables a user. Disabling also sets `validSince` and revokes the refresh tokens, so that the user's ID tokens stop working at once. |
 | `customAttributes` | Sets the custom claims, as a JSON string of an object, of at most 1000 characters (`CLAIMS_TOO_LARGE`). They cannot have the names of the ID token's own claims (`FORBIDDEN_CLAIM : <name>`). `"{}"` removes them. |
-| `validSince` | Revokes the tokens issued before it, in seconds since the epoch, and the refresh tokens |
+| `validSince` | Revokes the ID and refresh tokens issued before it, in seconds since the epoch |
 | `emailVerified` | Sets whether the email is verified |
 
 Custom claims set this way are in the ID tokens issued from the next refresh, as in Firebase.
@@ -429,13 +432,13 @@ Users can sign in with the identity providers of `auth.providers`:
 
 A provider is enabled by being configured: `auth.sign_in_methods` does not list them.
 
-**ID tokens** of OpenID providers are checked against the provider's keys, which are read from its discovery document and kept for an hour. An unknown `kid` reads them again, at most once a minute.
+**ID tokens** of OpenID providers are checked against the provider's keys, which are read from its discovery document and kept for an hour, after which a key that the provider withdrew is no longer accepted. While the provider cannot be reached, they are kept for 6 hours more, and tried again once a minute. An unknown `kid` reads them again, at most once a minute.
 - **Algorithms:** RS256 or ES256.
 - **Issuer and audience:** the `iss` must be the issuer, and the `aud` one of the `client_id` and `client_ids` of the provider. Those of the Android and iOS apps of Google are accepted too.
 - **Times:** the token must not have expired, nor have been issued in the future.
 - **Nonce:** when a nonce is given, it must match the token's (`MISSING_OR_INVALID_NONCE`).
 
-**GitHub's** user is read from `/user`. Its email is its primary email, if GitHub has verified it, from `/user/emails`, which needs the `user:email` scope.
+**GitHub's** access tokens do not name the app they were issued to, so the server asks GitHub, with the provider's client secret, and refuses those of other apps. Without a client secret, they are all refused. The user is read from `/user`. Its email is its primary email, if GitHub has verified it, from `/user/emails`, which needs the `user:email` scope.
 
 #### Signing in with a credential
 
@@ -454,7 +457,7 @@ The server can run the redirect itself, for clients without the provider's SDK, 
 
 1. `accounts:createAuthUri` with `{providerId, continueUri, oauthScope?}` returns `{kind, authUri, providerId, sessionId}`.
    - `continueUri` is where the provider sends the user back, so it must be registered with the provider, and be of an allowed origin (`UNAUTHORIZED_DOMAIN` otherwise).
-   - The session is kept for 10 minutes, in `_auth_idp_sessions`.
+   - The session can be used for 10 minutes. It is kept in `_auth_idp_sessions`, from which expired ones are deleted now and then.
 2. The client sends the user to `authUri`.
 3. The provider sends the user back to `continueUri?code=…&state=…`.
 4. `accounts:signInWithIdp` with `{requestUri: <that URL>, sessionId, returnSecureToken: true}`. The server checks the state and the `requestUri`, uses the session once, and exchanges the code, with the client secret and the PKCE verifier.
@@ -525,8 +528,12 @@ auth:
     failed_sign_ins_per_email_per_hour: 10
     send_oob_code_per_email_per_hour: 5
     send_oob_code_per_ip_per_hour: 20
-    # Behind a proxy, the client's IP is the first of X-Forwarded-For.
+    # Behind a proxy, take the client's IP from X-Forwarded-For.
     trust_x_forwarded_for: false
+    # How many proxies are in front of the server. Each adds the IP it was
+    # called from to the end of X-Forwarded-For, so the client's is this many
+    # from the end: what is before it can be forged.
+    trusted_proxies: 1
   # Refuse requests that did not come over HTTPS. Default: true in production.
   require_https: true
 ```
@@ -559,9 +566,9 @@ The database API's [authentication](api-spec.md#8-authentication-and-rules) chec
   - the signature, with the keys of `auth.signing_keys`;
   - `iss` must be `auth.issuer` and `aud` `auth.project_id`;
   - `exp`;
-  - `iat` must not be before the user's `validSince`.
+  - `iat` must not be before the user's `validSince`, nor `firebase.revocations` lower than the user's `revocations`.
 
-  The users' `validSince` are cached, and the cache follows `_auth_users`' changefeed, so that a revocation reaches every server process.
+  The users' `validSince` and `revocations` are cached, and the cache follows `_auth_users`' changefeed, so that a revocation reaches every server process.
 - **The rules' `auth`**, as in the Firebase Realtime Database:
 
   ```json
@@ -570,7 +577,7 @@ The database API's [authentication](api-spec.md#8-authentication-and-rules) chec
 
   A rule reads the email as `auth.token.email`, and a custom claim as `auth.token.role`, as in Firebase, so that rules written for Firebase work unchanged.
 - **Admin requests:** an admin key as `Authorization: Bearer <admin key>` makes a database request an admin request, which the rules do not limit. This is how the rules at `/.settings/rules.json` are read and written.
-- **Streams:** a stream's `auth_revoked` event is sent when its ID token expires, or when its user's `validSince` passes its `iat`.
+- **Streams:** a stream's `auth_revoked` event is sent when its ID token expires, or is revoked.
 
 ## 9. Security
 
@@ -588,7 +595,7 @@ The database API's [authentication](api-spec.md#8-authentication-and-rules) chec
 
 - **Unit tests:** token signing and verification, password hashing, and the error format.
 - **API tests** against RethinkDB, as the database API's are: every endpoint, its errors, concurrent sign-ups with one email (exactly one succeeds), revocation.
-- **SDK tests:** the Firebase JS SDK, in Node, connected to PariBase with `connectAuthEmulator` (`test/sdk/auth.mjs`, run by `test/auth/sdk_test.dart`). It signs up, updates a profile, refreshes, changes a password, signs in, deletes a user, links an anonymous user and signs in with a custom token. A second script (`test/sdk/auth_email.mjs`) has the SDK send a verification, a password reset and an email link, then use their codes: `applyActionCode`, `checkActionCode`, `verifyPasswordResetCode`, `confirmPasswordReset`, `isSignInWithEmailLink` and `signInWithEmailLink`. The SDK versions tested are the ones PariBase supports: so far, `firebase` 13.3.0.
+- **SDK tests:** the Firebase JS SDK, in Node, connected to PariBase with `connectAuthEmulator` (`test/sdk/auth.mjs`, run by `test/auth/sdk_test.dart`). It signs up, updates a profile, refreshes, changes a password, signs in, deletes a user, links an anonymous user and signs in with a custom token. A second script (`test/sdk/auth_email.mjs`) has the SDK send a verification, a password reset and an email link, then use their codes: `applyActionCode`, `checkActionCode`, `verifyPasswordResetCode`, `confirmPasswordReset`, `isSignInWithEmailLink` and `signInWithEmailLink`. The SDK versions tested are the ones PariBase supports: so far, `firebase` 13.5.1.
 - **SMTP test:** an email is sent through a local [Mailpit](https://mailpit.axllent.org) server, and read back from its API (`test/auth/smtp_test.dart`, skipped without one).
 - **Reference comparison:** the same requests are sent to the Firebase Auth emulator and to PariBase, and the shapes of the responses compared. Values that differ by nature (uids, tokens, times) are left out of the comparison.
 

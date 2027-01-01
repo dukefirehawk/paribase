@@ -1,18 +1,22 @@
 import 'dart:io';
 
 import 'package:angel3_configuration/angel3_configuration.dart';
+import 'package:angel3_production/angel3_production.dart' show Runner;
 import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 import 'package:file/local.dart';
 import 'package:paribase_server/src/auth/store.dart';
 import 'package:paribase_server/src/config/plugins/rethinkdb.dart';
 import 'package:paribase_server/src/services/services.dart' show tablesToCreate;
 import 'package:paribase_server/src/config/config.dart'
-    show configurationEnvPrefix;
+    show configurationEnvPrefix, environmentName;
 
 /// Creates the database and the tables of the services, which RethinkDB does
 /// not create when they are first written to:
 ///
 ///     dart bin/migrate.dart up
+///
+/// It reads the production configuration unless `ANGEL_ENV` names another, as
+/// the server of `bin/prod.dart` does.
 ///
 /// It only adds what is missing, so it can be run again, as after adding a
 /// table to `tables` in `lib/src/services/services.dart`, or to
@@ -27,6 +31,10 @@ void main(List<String> args) async {
 
   var configuration = await loadStandaloneConfiguration(
     const LocalFileSystem(),
+    overrideEnvironmentName: environmentName(
+      const LocalFileSystem(),
+      Runner.environment.value,
+    ),
     envPrefix: configurationEnvPrefix,
   );
   var database = databaseName(configuration);

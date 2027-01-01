@@ -39,6 +39,7 @@ extension _EmailActions on AuthApi {
           await _issueCode(
             type as String,
             uid: user.uid,
+            revocations: user.revocations,
             email: email,
             sendTo: email,
             apiKey: apiKey,
@@ -52,6 +53,7 @@ extension _EmailActions on AuthApi {
         await _issueCode(
           type as String,
           uid: user.uid,
+          revocations: user.revocations,
           email: email,
           sendTo: email,
           apiKey: apiKey,
@@ -69,6 +71,7 @@ extension _EmailActions on AuthApi {
         await _issueCode(
           type as String,
           uid: user.uid,
+          revocations: user.revocations,
           email: email,
           newEmail: newEmail,
           sendTo: newEmail,
@@ -129,18 +132,21 @@ extension _EmailActions on AuthApi {
   }
 
   bool _isAllowedUrl(String url) {
-    var uri = Uri.tryParse(url);
-    if (uri == null || !uri.hasScheme || !uri.hasAuthority) return false;
-    var origin = uri.origin;
-    String? originOf(String url) {
-      var uri = Uri.tryParse(url);
-      return uri != null && uri.hasAuthority ? uri.origin : null;
-    }
-
+    var origin = _originOf(Uri.tryParse(url));
+    if (origin == null) return false;
     return config.allowedOrigins.contains(origin) ||
-        originOf(config.issuer) == origin ||
-        originOf(_actionUrl) == origin;
+        _originOf(Uri.tryParse(config.issuer)) == origin ||
+        _originOf(Uri.tryParse(_actionUrl)) == origin;
   }
+
+  /// The origin of [uri], or `null` if it has none, as one of an app's own
+  /// scheme (`myapp://…`), of which `Uri.origin` throws.
+  static String? _originOf(Uri? uri) =>
+      uri != null &&
+          (uri.isScheme('http') || uri.isScheme('https')) &&
+          uri.host.isNotEmpty
+      ? uri.origin
+      : null;
 
   /// How long codes are valid, and the page their links lead to, also
   /// without email settings, for the links of admin requests.
@@ -155,6 +161,7 @@ extension _EmailActions on AuthApi {
   Future<String> _issueCode(
     String type, {
     String? uid,
+    int revocations = 0,
     required String email,
     String? newEmail,
     required String sendTo,
@@ -172,6 +179,7 @@ extension _EmailActions on AuthApi {
         email: email,
         newEmail: newEmail,
         createdAt: epochSeconds(now),
+        revocations: revocations,
         expiresAt: now.add(_codeLifetime).millisecondsSinceEpoch,
       ),
     );
@@ -280,23 +288,38 @@ extension _EmailActions on AuthApi {
     var user =
         await _store.user(code.uid!) ??
         (throw const AuthException('INVALID_OOB_CODE'));
-    // A code of an email the user does not have any more, or of a password
-    // reset made before the password or email was changed, is stale.
+    // A code of an email the user does not have any more is stale. So is one
+    // that takes over the account, by its password or email, made before the
+    // user's tokens were revoked, as by a change of password: whoever asked
+    // for it may be who the user locked out.
     if (user.email != code.email && user.email != null) {
       throw const AuthException('INVALID_OOB_CODE');
     }
-    if (code.requestType == 'PASSWORD_RESET' &&
-        code.createdAt < user.validSince) {
+    if (code.requestType != 'VERIFY_EMAIL' &&
+        (code.createdAt < user.validSince ||
+            code.revocations < user.revocations)) {
       throw const AuthException('INVALID_OOB_CODE');
     }
     if (user.disabled) throw AuthException.userDisabled;
     return (code, user);
   }
 
+  static const _staleCode = AuthException('INVALID_OOB_CODE');
+
   /// Uses the code [value], which [_codeOf] checked: only one request can.
   Future<void> _take(Object? value) async {
     if (await _store.takeOobCode(hashToken(value as String)) == null) {
       throw const AuthException('INVALID_OOB_CODE');
+    }
+  }
+
+  /// Frees [identities], which were unlinked from the user [uid].
+  Future<void> _releaseIdentities(
+    String uid,
+    List<ProviderIdentity> identities,
+  ) async {
+    for (var identity in identities) {
+      await _store.releaseIdentity(identity.providerId, identity.rawId, uid);
     }
   }
 
@@ -324,17 +347,29 @@ extension _EmailActions on AuthApi {
     );
     await _take(body['oobCode']);
     var now = _now();
+    // Whoever made an account of an email that was never verified may not be
+    // its owner, who resets the password now: the identity providers they
+    // linked stop working, as their password and sessions do.
+    var unlinked = const <ProviderIdentity>[];
     await _store.updateUser(
       user!.uid,
-      (u) => u.copyWith(
-        passwordHash: hash,
-        passwordUpdatedAt: now.millisecondsSinceEpoch,
-        // Following the link shows that the user has the email.
-        emailVerified: u.email == code.email ? true : u.emailVerified,
-        validSince: epochSeconds(now),
-      ),
+      (u) {
+        unlinked = u.emailVerified ? const [] : u.identities;
+        return u.copyWith(
+          passwordHash: hash,
+          passwordUpdatedAt: now.millisecondsSinceEpoch,
+          // Following the link shows that the user has the email.
+          emailVerified: u.email == code.email ? true : u.emailVerified,
+          identities: u.emailVerified ? null : const [],
+          provider: u.emailVerified ? null : 'password',
+          validSince: epochSeconds(now),
+        );
+      },
+      revocations: user.revocations,
+      revoked: _staleCode,
     );
     await _store.deleteRefreshTokens(user.uid);
+    await _releaseIdentities(user.uid, unlinked);
     return {
       'kind': 'identitytoolkit#ResetPasswordResponse',
       'email': code.email,
@@ -371,9 +406,11 @@ extension _EmailActions on AuthApi {
             emailVerified: true,
             validSince: epochSeconds(now),
           ),
+          revocations: user.revocations,
+          revoked: _staleCode,
         );
       } catch (_) {
-        await _store.releaseEmail(newEmail, user.uid);
+        await _store.unreserveEmail(newEmail, user.uid);
         rethrow;
       }
       if (user.email != null && user.email != newEmail) {
@@ -438,13 +475,30 @@ extension _EmailActions on AuthApi {
       }
     }
     if (user == null) throw AuthException.internalError;
-    user = await _store.updateUser(
-      user.uid,
-      (u) => u.copyWith(
+    // Whoever made an account of an email that was never verified may not be
+    // its owner, who signs in now: their password, identity providers and
+    // sessions stop working.
+    var takenOver = false;
+    var unlinked = const <ProviderIdentity>[];
+    user = await _store.updateUser(user.uid, (u) {
+      takenOver = !u.emailVerified;
+      var next = u.copyWith(
         emailVerified: true,
         lastLoginAt: now.millisecondsSinceEpoch,
-      ),
-    );
+      );
+      if (!takenOver) return next;
+      unlinked = u.identities;
+      return next.copyWith(
+        passwordHash: null,
+        identities: const [],
+        provider: 'password',
+        validSince: epochSeconds(now),
+      );
+    });
+    if (takenOver) {
+      await _store.deleteRefreshTokens(user.uid);
+      await _releaseIdentities(user.uid, unlinked);
+    }
     return {
       'kind': 'identitytoolkit#EmailLinkSigninResponse',
       'localId': user.uid,

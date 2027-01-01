@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
+import 'dart:typed_data';
 
 import 'package:angel3_framework/angel3_framework.dart';
 import 'package:angel3_framework/http.dart' show HttpResponseContext;
 import 'package:http_parser/http_parser.dart';
 import 'package:logging/logging.dart';
 
+import 'backlog.dart';
 import 'errors.dart';
 import 'paths.dart';
 import 'push_ids.dart';
@@ -20,6 +23,9 @@ import 'values.dart' as values show shallow;
 
 /// Returned by [DatabaseApi._handle] for a stream, which is already sent.
 const _streamed = Object();
+
+/// How long a stream that ends waits for its client to read what was sent.
+const _endTimeout = Duration(seconds: 5);
 
 final _callbackName = RegExp(
   r'^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$',
@@ -66,6 +72,7 @@ class DatabaseApi {
     Duration socketPingInterval = const Duration(seconds: 30),
     Duration socketReauthenticationTimeout = const Duration(seconds: 60),
     int socketMaxQueuedBytes = 1024 * 1024,
+    Duration socketStallTimeout = const Duration(seconds: 10),
   }) : _pushIds = pushIds ?? PushIdGenerator(),
        _logger = logger ?? Logger('paribase.database') {
     sockets = StreamSockets(
@@ -75,6 +82,7 @@ class DatabaseApi {
       pingInterval: socketPingInterval,
       reauthenticationTimeout: socketReauthenticationTimeout,
       maxQueuedBytes: socketMaxQueuedBytes,
+      stallTimeout: socketStallTimeout,
     );
   }
 
@@ -214,6 +222,7 @@ class DatabaseApi {
         _notAtRoot(keys, method);
         var id = _pushIds.next();
         var child = [...keys, id];
+        checkPath(child);
         var check = security.checkWrite(
           requester,
           [child],
@@ -285,6 +294,9 @@ class DatabaseApi {
     }
   }
 
+  /// How much of an event is written at once.
+  static const _partBytes = 64 * 1024;
+
   /// Streams the changes at [keys] as server-sent events, until the client
   /// disconnects or the stream fails.
   Future<void> _stream(
@@ -342,38 +354,86 @@ class DatabaseApi {
       socket = await raw.detachSocket(writeHeaders: true);
     } catch (_) {
       await events.cancel();
+      await req.close();
       rethrow;
     }
 
     var closed = false;
+    late Backlog backlog;
     void close() {
       if (closed) return;
       closed = true;
+      backlog.end();
       events.cancel();
     }
 
     socket.listen((_) {}, onDone: close, onError: (Object _) => close());
 
+    // A client that stopped reading is cut off: what is being written to it
+    // would never complete.
+    var cutOff = false;
+    void cut() {
+      cutOff = true;
+      close();
+      socket.destroy();
+    }
+
+    backlog = Backlog(
+      maxBytes: sockets.maxQueuedBytes,
+      stallTimeout: sockets.stallTimeout,
+      onStalled: () {
+        _logger.info('A stream was cut off: its client stopped reading.');
+        cut();
+      },
+    );
+
     // Writes one at a time, as a socket cannot be written to while it is
     // flushed.
     Future<void> writing = Future.value();
     var lastWrite = DateTime.now();
+    // The events not sent yet: those after the first wait, in the backlog. A
+    // client that stops reading is cut off, as over a WebSocket, rather than
+    // its events kept in memory without bound.
+    var unsent = 0;
     void send(String event, Object? data) {
+      if (closed) return;
       lastWrite = DateTime.now();
       var text = 'event: $event\ndata: ${jsonEncode(data)}\n\n';
+      var waits = unsent++ > 0;
+      if (waits) backlog.add(text.length);
+      if (closed) return;
       writing = writing
-          .then((_) async {
+          .then<void>((_) async {
+            if (waits) backlog.remove(text.length);
             if (closed) return;
-            socket.write(text);
-            await socket.flush();
+            // In parts, so that a client that takes long for a large event is
+            // not taken for one that stopped reading.
+            var bytes = utf8.encode(text);
+            for (var i = 0; i < bytes.length; i += _partBytes) {
+              socket.add(
+                Uint8List.sublistView(
+                  bytes,
+                  i,
+                  min(i + _partBytes, bytes.length),
+                ),
+              );
+              await socket.flush();
+              if (closed) return;
+              backlog.progress();
+            }
+            unsent--;
           })
           .catchError((Object _) => close());
     }
 
-    void put(PutEvent event) => send('put', {
-      'path': formatPath(event.path),
-      'data': present(event.data),
-    });
+    var ending = false;
+    void put(PutEvent event) {
+      if (ending) return;
+      send('put', {
+        'path': formatPath(event.path),
+        'data': present(event.data),
+      });
+    }
 
     var keepAlive = Timer.periodic(keepAliveInterval ~/ 2, (_) {
       if (DateTime.now().difference(lastWrite) >= keepAliveInterval) {
@@ -383,20 +443,36 @@ class DatabaseApi {
 
     // The stream ends when the rules stop allowing the read (`cancel`), or
     // when its token expires or is revoked (`auth_revoked`).
-    var ending = false;
     void end(String event, Object? data) {
       if (closed || ending) return;
       ending = true;
       send(event, data);
-      // Closed once the event is written, which close would drop.
-      writing = writing.whenComplete(close);
+      // Closed once the event is written, which close would drop, or at once
+      // if the client does not read it: it must get nothing more.
+      writing = writing
+          .timeout(_endTimeout, onTimeout: cut)
+          .whenComplete(close);
     }
 
-    var rulesChanged = security.rules.changes.listen((_) async {
-      if (!await security.canRead(requester, keys, reader: _readDocument)) {
-        end('cancel', null);
+    // A check that fails, as the database does, ends the stream: the client
+    // opens it again, and is checked then.
+    Future<void> recheck(Future<void> Function() check) async {
+      try {
+        await check();
+      } catch (e, st) {
+        if (closed) return;
+        _logger.warning('A stream could not be checked again.', e, st);
+        close();
       }
-    });
+    }
+
+    var rulesChanged = security.rules.changes.listen(
+      (_) => recheck(() async {
+        if (!await security.canRead(requester, keys, reader: _readDocument)) {
+          end('cancel', null);
+        }
+      }),
+    );
     Timer? expiry;
     StreamSubscription<String>? userChanged;
     if (requester.uid case var uid?) {
@@ -406,17 +482,32 @@ class DatabaseApi {
         end('auth_revoked', 'The credential has expired.');
       });
       userChanged = security.users?.changes
-          .where((changed) => changed == uid)
-          .listen((_) async {
-            if (!await security.isValid(requester)) {
-              end('auth_revoked', 'The credential was revoked.');
-            }
-          });
+          .where(
+            (changed) => changed == uid || changed == UserStatuses.everyone,
+          )
+          .listen(
+            (_) => recheck(() async {
+              if (!await security.isValid(requester)) {
+                end('auth_revoked', 'The credential was revoked.');
+              }
+            }),
+          );
     }
 
     try {
+      // What changed while the stream was opening, before it followed the
+      // rules and the user.
+      if (!await security.isValid(requester)) {
+        end('auth_revoked', 'The credential was revoked.');
+      } else if (!await security.canRead(
+        requester,
+        keys,
+        reader: _readDocument,
+      )) {
+        end('cancel', null);
+      }
       put(events.current);
-      while (await events.moveNext()) {
+      while (!ending && await events.moveNext()) {
         // Rules that read the data are checked again before each event: the
         // event that makes them stop allowing the read is not sent.
         if (security.readNeedsData(requester, keys) &&
@@ -435,9 +526,14 @@ class DatabaseApi {
       expiry?.cancel();
       await rulesChanged.cancel();
       await userChanged?.cancel();
+      // The last event, as `cancel`, which close would drop.
+      if (ending && !cutOff) await writing;
       close();
-      await writing;
+      if (!cutOff) await writing.timeout(_endTimeout, onTimeout: cut);
       socket.destroy();
+      // The framework leaves the request of a detached response open, as it
+      // cannot tell when the stream ends.
+      await req.close();
     }
   }
 
@@ -586,18 +682,31 @@ class DatabaseApi {
     return value;
   }
 
+  /// Checks that no path of [writes] is another one, or an ancestor of it.
+  ///
+  /// Sorted, a path comes right before those below it, so each is compared
+  /// with the next only. It runs before the rules are checked, for anyone's
+  /// request: the time and the memory it takes must not grow with the square
+  /// of the number of paths, nor with the number of their keys.
   static void _checkNoOverlap(List<PathWrite> writes) {
-    for (var a in writes) {
-      for (var b in writes) {
-        if (!identical(a, b) && isPrefixOf(a.keys, b.keys)) {
-          throw DatabaseException.badRequest(
-            'Path ${formatPath(a.keys)} is an ancestor of '
-            '${formatPath(b.keys)} in the same update.',
-          );
-        }
+    // Keys have no control characters, so the separator sorts before them.
+    var paths = [for (var write in writes) '${write.keys.join('\u0000')}\u0000']
+      ..sort();
+    for (var i = 1; i < paths.length; i++) {
+      if (paths[i].startsWith(paths[i - 1])) {
+        _overlap(_keysOf(paths[i - 1]), _keysOf(paths[i]));
       }
     }
   }
+
+  static List<String> _keysOf(String path) =>
+      path.substring(0, path.length - 1).split('\u0000');
+
+  static Never _overlap(List<String> ancestor, List<String> path) =>
+      throw DatabaseException.badRequest(
+        'Path ${formatPath(ancestor)} is an ancestor of ${formatPath(path)} '
+        'in the same update.',
+      );
 
   Future<Object?> _body(RequestContext req) async {
     var bytes = await _bodyBytes(req);

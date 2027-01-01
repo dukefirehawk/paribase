@@ -2,7 +2,7 @@ name: paribase_workspace
 
 publish_to: none
 environment:
-  sdk: '>=3.13.0 <4.0.0'
+  sdk: '>=3.14.0 <4.0.0'
 
 workspace:
   - packages/paribase
@@ -10,7 +10,7 @@ workspace:
   - packages/paribase_server
 
 dev_dependencies:
-  melos: ^8.9.0
+  melos: ^8.11.1
 
 melos:
   ide:

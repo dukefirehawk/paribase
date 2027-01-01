@@ -41,6 +41,19 @@ const userRules = '''{
   }
 }''';
 
+/// A store where something changes just as a stream of it opens.
+class ChangingStore extends MemoryStore {
+  final void Function() change;
+
+  ChangingStore(this.change);
+
+  @override
+  Stream<PutEvent> watch(List<String> keys) {
+    change();
+    return super.watch(keys);
+  }
+}
+
 void main() async {
   late MemoryStore store;
   late MemoryRules rules;
@@ -372,6 +385,61 @@ void main() async {
     });
   });
 
+  group('a stream that is opening', () {
+    Future<StreamClient> open(void Function() change) async {
+      var server = await Server.start(
+        ChangingStore(change)
+          ..root = {
+            'notes': {'a': 1},
+          },
+        security: security,
+      );
+      addTearDown(server.close);
+      var stream = await server.watch(
+        '/notes.json',
+        headers: {'authorization': 'Bearer ${token('alice')}'},
+      );
+      addTearDown(stream.close);
+      return stream;
+    }
+
+    test('ends if the rules changed', () async {
+      var stream = await open(() => rules.save(RuleSet.parse('{"rules": {}}')));
+      expect(await stream.next(), (event: 'cancel', data: null));
+      expect(await stream.ended, isTrue);
+    });
+
+    test('ends if the user was revoked', () async {
+      var stream = await open(
+        () => users.set('alice', UserStatus(validSince: 0, revocations: 1)),
+      );
+      expect((await stream.next()).event, 'auth_revoked');
+      expect(await stream.ended, isTrue);
+    });
+  });
+
+  test('a stream whose user cannot be checked again ends', () async {
+    var failing = FailingUsers()..statuses['alice'] = UserStatus(validSince: 0);
+    var server = await Server.start(
+      store,
+      security: DatabaseSecurity(
+        idTokens: idTokens(),
+        rules: rules,
+        users: failing,
+      ),
+    );
+    addTearDown(server.close);
+    var stream = await server.watch(
+      '/notes.json',
+      headers: {'authorization': 'Bearer ${token('alice')}'},
+    );
+    addTearDown(stream.close);
+    await stream.nextPut();
+    failing.failing = true;
+    failing.set(UserStatuses.everyone, null);
+    expect(await stream.ended, isTrue);
+  });
+
   group('data in rules', () {
     const dataRules = """{
   "rules": {
@@ -633,6 +701,48 @@ void main() async {
       }
       expect(condition(), isTrue);
     }
+
+    test('rules that cannot be read allow nothing', () async {
+      var broken = await r.connect(
+        host: Platform.environment['RETHINKDB_HOST'] ?? 'localhost',
+      );
+      broken.close();
+      var rules = RethinkRules(
+        broken,
+        r,
+        database: database,
+        defaults: RuleSet.public,
+      );
+      await expectLater(
+        rules.ready,
+        throwsA(
+          isA<DatabaseException>().having((e) => e.statusCode, 'status', 503),
+        ),
+      );
+      expect(rules.current.checkRead(['users'], null), Decision.deny);
+
+      // Requests are told to try again, rather than that they are denied, and
+      // the rules are not shown as empty.
+      var app = Angel()
+        ..fallback(
+          DatabaseApi(
+            MemoryStore(),
+            security: DatabaseSecurity(rules: rules, adminKeys: {adminKey}),
+          ).handleRequest,
+        );
+      var client = await connectTo(app);
+      expect((await client.get(Uri.parse('/users.json'))).statusCode, 503);
+      var admin = {'authorization': 'Bearer $adminKey'};
+      var stored = await client.get(
+        Uri.parse('/.settings/rules.json'),
+        headers: admin,
+      );
+      expect(stored.statusCode, 503);
+      var read = await client.get(Uri.parse('/users.json'), headers: admin);
+      expect(read.statusCode, 200);
+      await client.close();
+      await rules.close();
+    });
 
     test('rules saved by one server process reach the others', () async {
       var one = RethinkRules(

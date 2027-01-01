@@ -14,7 +14,7 @@
 pubspec.lock
 docs/
 packages/paribase_server/contrib/
-.env*
+**/.env*
 
 # Secrets.
 packages/paribase_server/config/keys/

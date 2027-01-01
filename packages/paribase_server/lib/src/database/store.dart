@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 
+import '../config/plugins/rethinkdb.dart' show ConnectionKeeper;
 import 'errors.dart';
 import 'rules.dart' show DocumentWrite;
 import 'values.dart';
@@ -43,6 +44,7 @@ class PreconditionFailed implements Exception {
   List<PathWrite> writes,
 ) {
   var written = <Object?>[];
+  var copies = Set<Object>.identity();
   for (var write in writes) {
     var current = getAt(value, write.keys);
     if (write.ifMatch != null && etagOf(current) != write.ifMatch) {
@@ -50,7 +52,7 @@ class PreconditionFailed implements Exception {
     }
     var resolved = resolveIncrements(write.value, current);
     written.add(resolved);
-    value = setAt(value, write.keys, resolved);
+    value = setAt(value, write.keys, resolved, copies: copies);
   }
   return (value: value, written: written);
 }
@@ -89,7 +91,10 @@ abstract class DatabaseStore {
 /// Stores the tree in RethinkDB: each child of the root is a table, and each
 /// child of a table a document `{"id": <key>, "value": <value>}`.
 class RethinkStore implements DatabaseStore {
-  final Connection connection;
+  final Connection _connection;
+
+  /// The connection given, or the one that replaced it.
+  Connection get connection => ConnectionKeeper.currentOf(_connection);
   final RethinkDb r;
 
   /// The database of [connection], whose tables [watch] follows.
@@ -104,7 +109,7 @@ class RethinkStore implements DatabaseStore {
   final int maxAttempts;
 
   RethinkStore(
-    this.connection,
+    this._connection,
     this.r, {
     required this.database,
     this.autoCreateTables = false,
@@ -355,7 +360,9 @@ class RethinkStore implements DatabaseStore {
     if (value == null) return;
     var documents = [
       for (var MapEntry(:key, :value) in value.entries)
-        {'id': key, 'value': value},
+        // Made a query by itself, as the driver counts the list as one more
+        // level of nesting, of which there are only so many (maxPathDepth).
+        r.expr({'id': key, 'value': value}),
     ];
     // Documents written by another request after the delete are replaced.
     for (var i = 0; i < documents.length; i += 1000) {

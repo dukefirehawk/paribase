@@ -91,6 +91,9 @@ void main() {
         'sign_in_methods': ['password', 'phone'],
       },
       {
+        'rate_limits': {'trusted_proxies': 0},
+      },
+      {
         'custom_token_keys': {
           'backend': {'hs256_secret': 'short'},
         },

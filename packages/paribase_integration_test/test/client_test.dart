@@ -585,9 +585,13 @@ void main() async {
         await Future<void>.delayed(const Duration(seconds: 5));
         var admin = client(adminKey: server.adminKey);
         await admin.database.ref('notes/n1').set('Hello');
-        expect(await values.next.timeout(const Duration(seconds: 10)), {
-          'n1': 'Hello',
-        });
+        // The stream may send its value again before that of the write: when a
+        // new token comes late, and when the write creates the table.
+        Object? value;
+        while (value == null) {
+          value = await values.next.timeout(const Duration(seconds: 10));
+        }
+        expect(value, {'n1': 'Hello'});
         // The new tokens were sent over the same connection.
         expect(paribase.database.socketConnectionsOpened, 1);
         await values.cancel();

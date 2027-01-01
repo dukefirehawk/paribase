@@ -42,11 +42,15 @@ This repository is a [Dart pub workspace](https://dart.dev/tools/pub/workspaces)
 With [Podman](https://podman.io/) and [`podman-compose`](https://github.com/containers/podman-compose), from `packages/paribase_server`:
 
 ```bash
-PARIBASE__DATABASE__TABLES='[users]' \
+# The database's password, which every podman-compose command needs
+grep -qs '^PARIBASE__RETHINKDB__PASSWORD=' contrib/deployment/.env ||
+  (umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
+
+PARIBASE__DATABASE__TABLES='[users]' PARIBASE__DATABASE__DEFAULT_RULES=public \
   podman-compose -f contrib/deployment/compose.yaml up --build -d
 ```
 
-This starts RethinkDB, creates the database and its `users` table, and serves PariBase at <http://localhost:3000>. The compose file's defaults are meant for development: the database API is on, and its rules are `public`, so anyone who can reach the server can read and write. Before exposing it, turn on the Auth API and set `PARIBASE__DATABASE__DEFAULT_RULES=authenticated`. The [deployment guide](packages/paribase_server/contrib/deployment/README.md) lists every setting.
+This starts RethinkDB, creates the database and its `users` table, and serves PariBase at <http://localhost:3000>. `PARIBASE__DATABASE__DEFAULT_RULES=public` is for trying it out: anyone who can reach the server can read and write. Before exposing it, leave that out, so that only signed-in users can, and [turn on the Auth API](docs/setup.md). The [deployment guide](packages/paribase_server/contrib/deployment/README.md) lists every setting.
 
 Try the database:
 
@@ -62,7 +66,7 @@ To run the server with Dart instead, against your own RethinkDB, see the [server
 
 ## Development
 
-Requires Dart 3.13 or later. From the root of the repository:
+Requires Dart 3.14 or later. From the root of the repository:
 
 ```bash
 dart pub get              # Resolves every package of the workspace

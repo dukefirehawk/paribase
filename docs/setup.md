@@ -16,9 +16,11 @@ The database trusts a token only if one of the server's **signing keys** signed 
 
 ## 1. Generate the keys
 
-The image includes `keys`, which generates them without the Dart SDK. From `packages/paribase_server`, build the image, then run `keys` from it:
+The image includes `keys`, which generates them without the Dart SDK. From `packages/paribase_server`, set the database's password, which every `podman-compose` command needs, build the image, then run `keys` from it:
 
 ```bash
+grep -qs '^PARIBASE__RETHINKDB__PASSWORD=' contrib/deployment/.env ||
+  (umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
 podman-compose -f contrib/deployment/compose.yaml build
 podman run --rm --umask 0077 -v ./config/keys:/app/config/keys:z localhost/paribase:latest /app/bin/keys
 ```
@@ -36,7 +38,7 @@ It writes a new signing key, a private JSON Web Key, to `config/keys/<id>.json` 
 
 ## 2. Configure the server
 
-In `packages/paribase_server/contrib/deployment/.env` (ignored by git):
+Add to `packages/paribase_server/contrib/deployment/.env` (ignored by git), which has the database's password already:
 
 ```bash
 # The database: only signed-in users, until rules are set
@@ -56,12 +58,9 @@ PARIBASE__AUTH__ALLOWED_ORIGINS=[]
 # The secrets, which only the server gets
 PARIBASE_AUTH_SIGNING_KEYS=config/keys/<id>.json
 PARIBASE_AUTH_ADMIN_KEYS=<admin key>
-
-# The database's password
-PARIBASE__RETHINKDB__PASSWORD=<a strong password>
 ```
 
-- **`DEFAULT_RULES`:** the compose file defaults to `public`, which lets everyone read and write. `authenticated` lets any signed-in user read and write everything, until you [write rules](#4-write-rules).
+- **`DEFAULT_RULES`:** `authenticated`, the default, lets any signed-in user read and write everything, until you [write rules](#4-write-rules). `public` lets everyone, for development only.
 - **`ISSUER`:** the public URL of the server, which goes into every ID token. In production, set it to the HTTPS URL that clients use.
 - **`SIGN_IN_METHODS`:** only the methods your app uses: `password`, `anonymous`, `email_link` or `custom_token`. Leave out `anonymous` unless you want anyone to be able to get a token, since `authenticated` lets anonymous users in too.
 - **`RETHINKDB__PASSWORD`:** RethinkDB sets it on its first start only. To change it later, change it in RethinkDB too, or delete the data with `down -v`.

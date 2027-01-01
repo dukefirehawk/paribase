@@ -43,6 +43,10 @@ extension _IdentityProviders on AuthApi {
       'redirectUri': redirectUri,
       'expiresAt': _now().add(_idpSessionLifetime).millisecondsSinceEpoch,
     });
+    // Now and then, those of sign-ins that were never completed are deleted.
+    if (Random().nextInt(100) == 0) {
+      unawaited(_store.deleteExpiredIdpSessions().catchError((_) {}));
+    }
     return {
       'kind': 'identitytoolkit#CreateAuthUriResponse',
       'authUri': '${await provider.authorizationUrl(request, scopes: scopes)}',
@@ -86,7 +90,7 @@ extension _IdentityProviders on AuthApi {
     }
     var redirectUri = session['redirectUri'] as String;
     var expected = Uri.parse(redirectUri);
-    if (requestUri.origin != expected.origin ||
+    if (_EmailActions._originOf(requestUri) != expected.origin ||
         requestUri.path != expected.path) {
       throw invalidIdpResponse('requestUri is not the continueUri');
     }
@@ -132,7 +136,7 @@ extension _IdentityProviders on AuthApi {
         if (current.identityOf(profile.providerId) != null) {
           throw const AuthException('PROVIDER_ALREADY_LINKED');
         }
-        user = await _linkIdentity(current.uid, identity, now);
+        user = await _linkIdentity(current, identity, now);
       } else {
         user = linkedUser;
       }
@@ -147,6 +151,7 @@ extension _IdentityProviders on AuthApi {
               i.providerId == identity.providerId ? identity : i,
           ],
         ),
+        revocations: linkedUser.revocations,
       );
     } else {
       // A new user, unless the provider's email is another account's: that
@@ -250,10 +255,11 @@ extension _IdentityProviders on AuthApi {
   }
 
   Future<AuthUser> _linkIdentity(
-    String uid,
+    AuthUser user,
     ProviderIdentity identity,
     DateTime now,
   ) async {
+    var uid = user.uid;
     await _store.reserveIdentity(identity.providerId, identity.rawId, uid);
     try {
       return await _store.updateUser(uid, (u) {
@@ -268,9 +274,9 @@ extension _IdentityProviders on AuthApi {
           photoUrl: u.photoUrl ?? identity.photoUrl,
           lastLoginAt: now.millisecondsSinceEpoch,
         );
-      });
+      }, revocations: user.revocations);
     } catch (_) {
-      await _store.releaseIdentity(identity.providerId, identity.rawId, uid);
+      await _store.unreserveIdentity(identity.providerId, identity.rawId, uid);
       rethrow;
     }
   }

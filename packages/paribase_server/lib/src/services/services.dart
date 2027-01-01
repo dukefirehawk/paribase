@@ -60,9 +60,21 @@ List<String> tablesToCreate(Map configuration) {
 /// if (app.container.has<Connection>()) {
 ///   var r = app.container.make<RethinkDb>();
 ///   var connection = app.container.make<Connection>();
-///   app.use('/api/notes', RethinkService(connection, r.table('notes')));
+///   app.use('/api/notes', NotesService(connection, r.table('notes')));
+/// }
+///
+/// class NotesService extends RethinkService {
+///   NotesService(super.connection, super.table);
+///
+///   // The connection is replaced when it is lost: a `RethinkService` keeps
+///   // the one it is given.
+///   @override
+///   Connection get connection => ConnectionKeeper.currentOf(super.connection);
 /// }
 /// ```
+///
+/// The changefeed of a `RethinkService` ends with its connection: call
+/// `listenToQuery` to start it again.
 ///
 /// and add `notes` to [tables]. Without a `Connection`, the server could not
 /// connect to the database when it started (see `config/plugins/rethinkdb.dart`).

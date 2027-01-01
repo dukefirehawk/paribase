@@ -200,6 +200,16 @@ void main() async {
           await error('signUp', {'localId': 'alice'}),
           'DUPLICATE_LOCAL_ID',
         );
+        // Created again with the same email, as by an import run twice, the
+        // user keeps the email.
+        expect(
+          await error('signUp', {
+            'localId': 'alice',
+            'email': 'alice@example.com',
+          }),
+          'DUPLICATE_LOCAL_ID',
+        );
+        expect((await store.userByEmail('alice@example.com'))?.uid, 'alice');
         expect(
           await error('signUp', {'email': 'alice@example.com'}),
           'EMAIL_EXISTS',
@@ -313,6 +323,46 @@ void main() async {
       test('validSince revokes the tokens issued before', () async {
         var user = await signUp('alice@example.com');
         clock = clock.add(const Duration(seconds: 5));
+        await call('update', {
+          'localId': user['localId'],
+          'validSince': '${epochSeconds(clock)}',
+        });
+        expect(
+          await error('lookup', {'idToken': user['idToken']}, admin: false),
+          'INVALID_ID_TOKEN',
+        );
+      });
+
+      test('validSince in the past keeps the tokens issued after it', () async {
+        var user = await signUp('alice@example.com');
+        clock = clock.add(const Duration(minutes: 5));
+        await call('update', {
+          'localId': user['localId'],
+          'validSince':
+              '${epochSeconds(clock.subtract(const Duration(hours: 1)))}',
+        });
+        await call('lookup', {'idToken': user['idToken']}, admin: false);
+        expect(await refresh(user['refreshToken'] as String), hasStatus(200));
+
+        // Nor does it keep those of before.
+        await call('signInWithPassword', {
+          'email': 'alice@example.com',
+          'password': 'secret1',
+          'returnSecureToken': true,
+        }, admin: false);
+        await call('update', {
+          'localId': user['localId'],
+          'validSince':
+              '${epochSeconds(clock.subtract(const Duration(minutes: 1)))}',
+        });
+        expect(
+          await refresh(user['refreshToken'] as String),
+          isNot(hasStatus(200)),
+        );
+      });
+
+      test('validSince revokes the tokens of the same second', () async {
+        var user = await signUp('alice@example.com');
         await call('update', {
           'localId': user['localId'],
           'validSince': '${epochSeconds(clock)}',

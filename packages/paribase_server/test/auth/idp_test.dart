@@ -249,6 +249,85 @@ void main() async {
         });
       });
 
+      test(
+        'refuses a key the provider withdrew, once the cache ends',
+        () async {
+          var oidc = OidcProvider(
+            'oidc.test',
+            issuer: provider.issuer,
+            settings: const ProviderSettings(
+              clientId: FakeProvider.clientId,
+              clientIds: {FakeProvider.clientId},
+            ),
+            client: http.Client(),
+            cacheLifetime: const Duration(milliseconds: 500),
+          );
+          var token = provider.idToken('sub-1');
+          await oidc.verifyIdToken(token);
+          provider.keyWithdrawn = true;
+          addTearDown(() => provider.keyWithdrawn = false);
+          await oidc.verifyIdToken(token);
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          await expectLater(
+            oidc.verifyIdToken(token),
+            throwsA(isA<AuthException>()),
+          );
+        },
+      );
+
+      test('skips keys of kinds it does not know', () async {
+        provider.otherKeys.addAll([
+          {'kty': 'OKP', 'crv': 'Ed25519', 'kid': 'ed', 'x': 'AAAA'},
+          {'kty': 'future', 'kid': 'new'},
+        ]);
+        addTearDown(provider.otherKeys.clear);
+        var oidc = OidcProvider(
+          'oidc.test',
+          issuer: provider.issuer,
+          settings: const ProviderSettings(
+            clientId: FakeProvider.clientId,
+            clientIds: {FakeProvider.clientId},
+          ),
+          client: http.Client(),
+        );
+        await oidc.verifyIdToken(provider.idToken('sub-1'));
+      });
+
+      test('an outage of the provider does not stop sign-ins', () async {
+        OidcProvider oidc({required Duration stale}) => OidcProvider(
+          'oidc.test',
+          issuer: provider.issuer,
+          settings: const ProviderSettings(
+            clientId: FakeProvider.clientId,
+            clientIds: {FakeProvider.clientId},
+          ),
+          client: http.Client(),
+          cacheLifetime: const Duration(milliseconds: 300),
+          staleLifetime: stale,
+        );
+        var token = provider.idToken('sub-1');
+        var lasting = oidc(stale: const Duration(hours: 1));
+        var brief = oidc(stale: const Duration(milliseconds: 100));
+        await lasting.verifyIdToken(token);
+        await brief.verifyIdToken(token);
+
+        provider.keysFail = true;
+        addTearDown(() => provider.keysFail = false);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        provider.keyRequests = 0;
+        await Future.wait([
+          for (var i = 0; i < 3; i++) lasting.verifyIdToken(token),
+        ]);
+        await lasting.verifyIdToken(token);
+        // Asked once for all of them, and not again for a minute.
+        expect(provider.keyRequests, 1);
+        // Not for ever: a key may have been withdrawn.
+        await expectLater(
+          brief.verifyIdToken(token),
+          throwsA(isA<AuthException>()),
+        );
+      });
+
       test('refuses disabled users', () async {
         var response = await signIn(provider.idToken('sub-1'));
         await store.updateUser(
@@ -284,6 +363,23 @@ void main() async {
           ],
           ['password', 'oidc.test'],
         );
+      });
+
+      test('linking twice at once keeps the identity', () async {
+        for (var i = 0; i < 5; i++) {
+          var user = await call('signUp', {'returnSecureToken': true});
+          await Future.wait([
+            for (var j = 0; j < 3; j++)
+              withIdToken(
+                provider.idToken('twice-$i'),
+                userToken: user['idToken'] as String,
+              ),
+          ]);
+          expect(
+            (await store.userByIdentity('oidc.test', 'twice-$i'))?.uid,
+            user['localId'],
+          );
+        }
       });
 
       test('refuses an identity of another user', () async {
@@ -381,6 +477,17 @@ void main() async {
         );
       });
 
+      test('sessions never completed are deleted once expired', () async {
+        await start();
+        await store.deleteExpiredIdpSessions();
+        var sessions = r.db(testDatabase).table('_auth_idp_sessions');
+        expect(await sessions.count().run(db), 1);
+        await store.deleteExpiredIdpSessions(
+          now: DateTime.now().add(const Duration(minutes: 11)),
+        );
+        expect(await sessions.count().run(db), 0);
+      });
+
       test('refuses a state that is not its own', () async {
         var (authUri, sessionId) = await start();
         var back = provider.authorize(authUri);
@@ -403,6 +510,22 @@ void main() async {
             'continueUri': 'https://evil.example.com/callback',
           }),
           'UNAUTHORIZED_DOMAIN : Domain not allowlisted by project',
+        );
+        expect(
+          await error('createAuthUri', {
+            'providerId': 'oidc.test',
+            'continueUri': 'myapp://callback',
+          }),
+          'UNAUTHORIZED_DOMAIN : Domain not allowlisted by project',
+        );
+        var (authUri, appSession) = await start();
+        var back = provider.authorize(authUri);
+        expect(
+          await error('signInWithIdp', {
+            'requestUri': 'myapp://callback?${back.query}',
+            'sessionId': appSession,
+          }),
+          'INVALID_IDP_RESPONSE : requestUri is not the continueUri',
         );
         var (_, sessionId) = await start();
         expect(
@@ -446,7 +569,40 @@ void main() async {
             'postBody': 'access_token=wrong&providerId=github.com',
             'requestUri': 'http://localhost',
           }),
-          'INVALID_IDP_RESPONSE : 127.0.0.1 answered 401',
+          'INVALID_IDP_RESPONSE : access token of another client, or invalid',
+        );
+      });
+
+      test('refuses an access token of another app', () async {
+        provider.githubUsers['token-2'] = {'id': 43, 'login': 'victim'};
+        provider.foreignTokens.add('token-2');
+        expect(
+          await error('signInWithIdp', {
+            'postBody': 'access_token=token-2&providerId=github.com',
+            'requestUri': 'http://localhost',
+          }),
+          'INVALID_IDP_RESPONSE : access token of another client, or invalid',
+        );
+      });
+
+      test('refuses access tokens without the client secret', () async {
+        var github = GitHubProvider(
+          settings: const ProviderSettings(
+            clientId: FakeProvider.clientId,
+            clientIds: {FakeProvider.clientId},
+          ),
+          client: http.Client(),
+          apiUrl: '${provider.base}/github/api',
+        );
+        await expectLater(
+          github.verifyCredential({'access_token': 'token-1'}),
+          throwsA(
+            isA<AuthException>().having(
+              (e) => e.message,
+              'message',
+              contains('client_secret'),
+            ),
+          ),
         );
       });
 

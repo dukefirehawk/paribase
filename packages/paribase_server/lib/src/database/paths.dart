@@ -9,6 +9,10 @@ const maxKeyBytes = 768;
 /// primary key.
 const maxDocumentKeyBytes = 127;
 
+/// The most keys of a path, with those nested in its value: the deepest that `belatuk_rethinkdb` can write.
+/// Firebase's limit is 32.
+const maxPathDepth = 20;
+
 final _tableKey = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_]{0,63}$');
 
 /// Parses the path of a database request, such as `/users/alice.json`, into
@@ -44,8 +48,14 @@ List<String> splitPath(String path, {bool decode = false}) {
 }
 
 /// Checks the keys of a path: each must be a valid key, the first (a table)
-/// a valid table key, and the second (a document) a valid document key.
+/// a valid table key, and the second (a document) a valid document key. A
+/// path has [maxPathDepth] keys at most.
 void checkPath(List<String> keys) {
+  if (keys.length > maxPathDepth) {
+    throw const DatabaseException.badRequest(
+      'A path must not have more than $maxPathDepth keys.',
+    );
+  }
   for (var i = 0; i < keys.length; i++) {
     checkKey(keys[i], depth: i + 1);
   }
@@ -54,6 +64,12 @@ void checkPath(List<String> keys) {
 /// Checks a key at [depth] in the tree, where the children of the root are at
 /// depth 1 (tables) and their children at depth 2 (documents).
 void checkKey(String key, {required int depth}) {
+  if (depth > maxPathDepth) {
+    throw const DatabaseException.badRequest(
+      'The data must not be nested deeper than $maxPathDepth keys, with those '
+      'of its path.',
+    );
+  }
   if (key.isEmpty) {
     throw const DatabaseException.badRequest('Keys must not be empty.');
   }
@@ -84,15 +100,6 @@ void checkKey(String key, {required int depth}) {
       '${_short(key)}',
     );
   }
-}
-
-/// Whether [ancestor] is [path] or one of its ancestors.
-bool isPrefixOf(List<String> ancestor, List<String> path) {
-  if (ancestor.length > path.length) return false;
-  for (var i = 0; i < ancestor.length; i++) {
-    if (ancestor[i] != path[i]) return false;
-  }
-  return true;
 }
 
 /// Formats keys as a path, as `/users/alice`.

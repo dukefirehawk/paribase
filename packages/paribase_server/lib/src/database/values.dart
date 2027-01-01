@@ -170,12 +170,25 @@ int _rank(Object? value) => switch (value) {
 /// which is normalised. Objects are copied, not changed. Missing objects on
 /// the way are created, and a value that is not an object is replaced by
 /// one. Objects left empty, as when [value] is `null`, are removed.
-Object? setAt(Object? root, List<String> keys, Object? value) {
+///
+/// Several values are set in a row with one identity set of [copies], to
+/// which the copies made are added: they are changed rather than copied
+/// again, which would take as long for each value as the object is large.
+Object? setAt(
+  Object? root,
+  List<String> keys,
+  Object? value, {
+  Set<Object>? copies,
+}) {
   if (keys.isEmpty) return value;
-  var map = root is Map
-      ? Map<String, Object?>.of(root.cast())
-      : <String, Object?>{};
-  var child = setAt(map[keys.first], keys.sublist(1), value);
+  Map<String, Object?> map;
+  if (root is Map<String, Object?> && copies != null && copies.contains(root)) {
+    map = root;
+  } else {
+    map = root is Map ? Map.of(root.cast()) : {};
+    copies?.add(map);
+  }
+  var child = setAt(map[keys.first], keys.sublist(1), value, copies: copies);
   if (child == null) {
     map.remove(keys.first);
   } else {
