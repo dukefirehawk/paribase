@@ -1,12 +1,12 @@
 # Change Log
 
-## 1.0.1
+## 1.1.0
 
-### New in 1.0.1
+### New in 1.1.0
 
 * **Dependencies:** Requires Dart 3.14 or later, and depends on the latest versions of its packages, among them `angel3_framework` 10.7, `belatuk_rethinkdb` 2.1 and `hashlib` 4.
 
-### Fixes in 1.0.1
+### Fixes in 1.1.0
 
 * **Security:** The production server (`bin/prod.dart`) uses the production configuration when `ANGEL_ENV` is not set. It used that of `config/development.yaml`, whose `public` rules let everyone read and write the database until rules were set.
 * **Security:** The compose file of `contrib/deployment` defaults to `PARIBASE__DATABASE__DEFAULT_RULES=authenticated`, where it was `public`. Set it to `public` to go on without the Auth API, in development only.
