@@ -43,6 +43,7 @@ class PreconditionFailed implements Exception {
   List<PathWrite> writes,
 ) {
   var written = <Object?>[];
+  var copies = Set<Object>.identity();
   for (var write in writes) {
     var current = getAt(value, write.keys);
     if (write.ifMatch != null && etagOf(current) != write.ifMatch) {
@@ -50,7 +51,7 @@ class PreconditionFailed implements Exception {
     }
     var resolved = resolveIncrements(write.value, current);
     written.add(resolved);
-    value = setAt(value, write.keys, resolved);
+    value = setAt(value, write.keys, resolved, copies: copies);
   }
   return (value: value, written: written);
 }

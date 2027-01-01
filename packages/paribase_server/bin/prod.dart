@@ -29,6 +29,7 @@ void main(List<String> args) async =>
 Future<List<String>> _withConfiguredAddress(List<String> args) async {
   var config = await loadStandaloneConfiguration(
     const LocalFileSystem(),
+    overrideEnvironmentName: Runner.environment.value,
     onWarning: stderr.writeln,
     envPrefix: configurationEnvPrefix,
   );

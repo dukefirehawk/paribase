@@ -348,11 +348,11 @@ The body is `{identifier, continueUri}`. The response is `{kind, registered: fal
 | `accounts:resetPassword` | `{oobCode}` | Checks a code of any type, without using it, as the SDKs' `checkActionCode` and `verifyPasswordResetCode` do | `{kind, email, requestType, newEmail?}` |
 | `accounts:resetPassword` | `{oobCode, newPassword}` | Sets the password, uses the code, verifies the email, sets `validSince` and revokes the refresh tokens | `{kind, email, requestType: "PASSWORD_RESET"}` |
 | `accounts:update` | `{oobCode}` | Verifies the email, or changes it (which sets `validSince` and revokes the refresh tokens), and uses the code | `{kind, localId, email, emailVerified: true}` |
-| `accounts:signInWithEmailLink` | `{email, oobCode}` | Signs in, creating the account if there is none, with `emailVerified: true`. The email must be the one the link was sent to. | `{kind, localId, email, isNewUser, …tokens}`, with the tokens always, as the SDKs do not send `returnSecureToken` |
+| `accounts:signInWithEmailLink` | `{email, oobCode}` | Signs in, creating the account if there is none, with `emailVerified: true`. The email must be the one the link was sent to. An account whose email was never verified loses its password, identity providers and sessions, as whoever made it may not have the email. | `{kind, localId, email, isNewUser, …tokens}`, with the tokens always, as the SDKs do not send `returnSecureToken` |
 
 An account made by an email link has an email and no password, and its provider is `password`, as in Firebase. Linking an email link to a signed-in user (`signInWithEmailLink` with an `idToken`) is not supported yet: it is `OPERATION_NOT_ALLOWED`.
 
-The errors are `INVALID_OOB_CODE` and `EXPIRED_OOB_CODE`.
+The errors are `INVALID_OOB_CODE` and `EXPIRED_OOB_CODE`. A code that resets the password or changes the email is `INVALID_OOB_CODE` once the user's `validSince` has passed it, as after a change of password.
 
 ### 5.10 `securetoken…/v1/token`
 
@@ -379,7 +379,7 @@ Recent SDKs may call endpoints beyond these, depending on their version and the 
 - `v2/passwordPolicy`;
 - `v2/recaptchaConfig`.
 
-Which ones each supported SDK makes in emulator mode is found by the tests of [10](#10-testing). The Firebase JS SDK 13.3.0 makes none of them in the flows of phase A. Any found later is answered with what lets the SDK go on:
+Which ones each supported SDK makes in emulator mode is found by the tests of [10](#10-testing). The Firebase JS SDK 13.5.1 makes none of them in the flows of phase A. Any found later is answered with what lets the SDK go on:
 - a configuration listing `auth.allowed_origins`' hosts;
 - the policy of `auth.password_min_length`;
 - reCAPTCHA off.
@@ -588,7 +588,7 @@ The database API's [authentication](api-spec.md#8-authentication-and-rules) chec
 
 - **Unit tests:** token signing and verification, password hashing, and the error format.
 - **API tests** against RethinkDB, as the database API's are: every endpoint, its errors, concurrent sign-ups with one email (exactly one succeeds), revocation.
-- **SDK tests:** the Firebase JS SDK, in Node, connected to PariBase with `connectAuthEmulator` (`test/sdk/auth.mjs`, run by `test/auth/sdk_test.dart`). It signs up, updates a profile, refreshes, changes a password, signs in, deletes a user, links an anonymous user and signs in with a custom token. A second script (`test/sdk/auth_email.mjs`) has the SDK send a verification, a password reset and an email link, then use their codes: `applyActionCode`, `checkActionCode`, `verifyPasswordResetCode`, `confirmPasswordReset`, `isSignInWithEmailLink` and `signInWithEmailLink`. The SDK versions tested are the ones PariBase supports: so far, `firebase` 13.3.0.
+- **SDK tests:** the Firebase JS SDK, in Node, connected to PariBase with `connectAuthEmulator` (`test/sdk/auth.mjs`, run by `test/auth/sdk_test.dart`). It signs up, updates a profile, refreshes, changes a password, signs in, deletes a user, links an anonymous user and signs in with a custom token. A second script (`test/sdk/auth_email.mjs`) has the SDK send a verification, a password reset and an email link, then use their codes: `applyActionCode`, `checkActionCode`, `verifyPasswordResetCode`, `confirmPasswordReset`, `isSignInWithEmailLink` and `signInWithEmailLink`. The SDK versions tested are the ones PariBase supports: so far, `firebase` 13.5.1.
 - **SMTP test:** an email is sent through a local [Mailpit](https://mailpit.axllent.org) server, and read back from its API (`test/auth/smtp_test.dart`, skipped without one).
 - **Reference comparison:** the same requests are sent to the Firebase Auth emulator and to PariBase, and the shapes of the responses compared. Values that differ by nature (uids, tokens, times) are left out of the comparison.
 

@@ -510,10 +510,33 @@ void apiTests(
         'in the same update.',
       ),
     );
+    // Whichever comes first.
+    expect(
+      await patch('/users.json', {'alice/name': 'Alice', 'alice': 1}),
+      isError(
+        400,
+        'Path /users/alice is an ancestor of /users/alice/name '
+        'in the same update.',
+      ),
+    );
+    expect(
+      await patch('/users.json', {'alice/name': 'Alice', '/alice/name': 'Al'}),
+      isError(400),
+    );
     expect(await patch('/users.json', 'text'), isError(400));
     expect(await patch('/users.json', {}), isError(400));
     expect(await patch('/users.json', {'a.b': 1}), isError(400));
     expect(await get('/users.json'), isNull);
+  });
+
+  test('PATCH of many paths does not hold up the server', () async {
+    // Compared with one another, they took 27 seconds.
+    var stopwatch = Stopwatch()..start();
+    var response = await patch('/users/alice.json', {
+      for (var i = 0; i < 20000; i++) 'k$i': 1,
+    });
+    expect(response, hasStatus(200));
+    expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
   });
 
   test('DELETE removes the value at every depth', () async {

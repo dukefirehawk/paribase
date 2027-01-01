@@ -342,6 +342,7 @@ class DatabaseApi {
       socket = await raw.detachSocket(writeHeaders: true);
     } catch (_) {
       await events.cancel();
+      await req.close();
       rethrow;
     }
 
@@ -438,6 +439,9 @@ class DatabaseApi {
       close();
       await writing;
       socket.destroy();
+      // The framework leaves the request of a detached response open, as it
+      // cannot tell when the stream ends.
+      await req.close();
     }
   }
 
@@ -586,18 +590,36 @@ class DatabaseApi {
     return value;
   }
 
+  /// Checks that no path of [writes] is another one, or an ancestor of it.
+  ///
+  /// The paths are added to a tree one by one, so that the time taken grows
+  /// with their number, not its square: it runs before the rules are checked,
+  /// for anyone's request.
   static void _checkNoOverlap(List<PathWrite> writes) {
-    for (var a in writes) {
-      for (var b in writes) {
-        if (!identical(a, b) && isPrefixOf(a.keys, b.keys)) {
-          throw DatabaseException.badRequest(
-            'Path ${formatPath(a.keys)} is an ancestor of '
-            '${formatPath(b.keys)} in the same update.',
-          );
-        }
+    var root = _PathNode();
+    for (var write in writes) {
+      var node = root;
+      for (var key in write.keys) {
+        if (node.path case var ancestor?) _overlap(ancestor, write.keys);
+        node = node.children[key] ??= _PathNode();
       }
+      if (node.path case var same?) _overlap(same, write.keys);
+      if (node.children.isNotEmpty) {
+        var below = node;
+        while (below.path == null) {
+          below = below.children.values.first;
+        }
+        _overlap(write.keys, below.path!);
+      }
+      node.path = write.keys;
     }
   }
+
+  static Never _overlap(List<String> ancestor, List<String> path) =>
+      throw DatabaseException.badRequest(
+        'Path ${formatPath(ancestor)} is an ancestor of ${formatPath(path)} '
+        'in the same update.',
+      );
 
   Future<Object?> _body(RequestContext req) async {
     var bytes = await _bodyBytes(req);
@@ -681,4 +703,12 @@ class DatabaseApi {
   static String _encode(Object? value, {required bool pretty}) => pretty
       ? const JsonEncoder.withIndent('  ').convert(value)
       : jsonEncode(value);
+}
+
+/// A key of the paths of an update, for [DatabaseApi._checkNoOverlap].
+class _PathNode {
+  final children = <String, _PathNode>{};
+
+  /// The path that ends here, if one does.
+  List<String>? path;
 }

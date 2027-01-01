@@ -1,5 +1,11 @@
 # Change Log
 
+## 1.0.4
+
+### New in 1.0.4
+
+* **Dependencies:** Requires Dart 3.14 or later, as `angel3_client` 10.1 does, and `http` 1.7.
+
 ## 1.0.3
 
 ### New in 1.0.3

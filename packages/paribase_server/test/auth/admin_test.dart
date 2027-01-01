@@ -200,6 +200,16 @@ void main() async {
           await error('signUp', {'localId': 'alice'}),
           'DUPLICATE_LOCAL_ID',
         );
+        // Created again with the same email, as by an import run twice, the
+        // user keeps the email.
+        expect(
+          await error('signUp', {
+            'localId': 'alice',
+            'email': 'alice@example.com',
+          }),
+          'DUPLICATE_LOCAL_ID',
+        );
+        expect((await store.userByEmail('alice@example.com'))?.uid, 'alice');
         expect(
           await error('signUp', {'email': 'alice@example.com'}),
           'EMAIL_EXISTS',

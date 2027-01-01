@@ -75,11 +75,11 @@ The tests of the `paribase` client against a server, in a package of their own s
 
 ## Technology Stack & Requirements
 
-- **Language**: Dart, SDK `>=3.13.0 <4.0.0`
+- **Language**: Dart, SDK `>=3.14.0 <4.0.0`
 - **Framework**: Angel3 `^10.0.0` (`angel3_framework`, `angel3_rethinkdb`, `angel3_websocket`, `angel3_jael`, `angel3_oidc_server`, `angel3_client`)
 - **Database**: RethinkDB 2.4+, through `belatuk_rethinkdb`
 - **Other packages**: `hashlib` (Argon2id), `jose_plus` (JWT verification), `crypto`, `mailer` (SMTP), `http`
-- **Monorepo Management**: Dart pub workspace + `melos` (`^8.9.0`)
+- **Monorepo Management**: Dart pub workspace + `melos` (`^8.11.1`)
 - **Shared dependencies**: the workspace resolves one version of each dependency for every package, so bump a shared dependency in all the packages that use it at once.
 
 ## Development Workflow
@@ -111,7 +111,7 @@ The tests of the `paribase` client against a server, in a package of their own s
 - **Streams** are tested against a real HTTP server on a local port (`test/database/stream_helpers.dart`), as `angel3_test`'s client reads a response only once it is complete.
 - **Firebase JS SDK tests:** `test/auth/sdk_test.dart` runs the SDK against the Auth API:
   - **scripts:** `test/sdk/auth.mjs`, `auth_email.mjs` and `auth_idp.mjs`;
-  - **the SDK** is pinned to `firebase` 13.3.0 in `test/sdk/package.json`;
+  - **the SDK** is pinned to `firebase` 13.5.1 in `test/sdk/package.json`;
   - **skipped** unless Node is installed and `npm install` was run in `test/sdk`.
 - **SMTP:** `test/auth/smtp_test.dart` sends an email through a local Mailpit server (`podman run --rm -p 1025:1025 -p 8025:8025 docker.io/axllent/mailpit:v1.27`), and is skipped without one.
 - **Streams over a WebSocket** are tested over real connections (`test/database/socket_test.dart`). A client that reads too slowly is made by pausing the subscription of a `dart:io` WebSocket: its socket stops reading.

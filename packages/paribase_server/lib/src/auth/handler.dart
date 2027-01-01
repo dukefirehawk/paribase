@@ -317,7 +317,7 @@ class AuthApi {
         ),
       );
     } catch (_) {
-      if (changesEmail) await _store.releaseEmail(normalized, user.uid);
+      if (changesEmail) await _store.unreserveEmail(normalized, user.uid);
       rethrow;
     }
     if (changesEmail && user.email != null) {
@@ -577,7 +577,7 @@ class AuthApi {
         return next;
       });
     } catch (_) {
-      if (changesEmail) await _store.releaseEmail(newEmail, user.uid);
+      if (changesEmail) await _store.unreserveEmail(newEmail, user.uid);
       rethrow;
     }
     if (changesEmail && user.email != null) {

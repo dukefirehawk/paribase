@@ -65,10 +65,10 @@ Before deploying, generate the secrets of the Auth API with `dart bin/keys.dart`
 
     ```bash
     dart compile exe bin/prod.dart -o server
-    ANGEL_ENV=production ./server
+    ./server
     ```
 
-    Run either from the project directory, as the server reads `config/`, `views/` and `web/` from there; to deploy the executable, copy those directories with it. Set `ANGEL_ENV=production` to use the production configuration.
+    Run either from the project directory, as the server reads `config/`, `views/` and `web/` from there; to deploy the executable, copy those directories with it. Both use the production configuration, `config/production.yaml`, unless `ANGEL_ENV` names another.
 
 2. Or run the published image, [`ghcr.io/dukefirehawk/paribase`](https://github.com/dukefirehawk/paribase/pkgs/container/paribase), tagged `main`, each release's version (as `1.0.0`), and `sha-<commit>`:
 

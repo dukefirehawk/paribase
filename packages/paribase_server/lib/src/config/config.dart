@@ -16,9 +16,15 @@ const configurationEnvPrefix = 'PARIBASE';
 /// This is a perfect place to include configuration and load plug-ins.
 AngelConfigurer configureServer(FileSystem fileSystem) {
   return (Angel app) async {
-    // Load configuration from the `config/` directory.
+    // Load configuration from the `config/` directory, of the environment the
+    // app runs in: `bin/prod.dart` runs it in production even when `ANGEL_ENV`
+    // is not set, which would load the open rules of `development.yaml`.
     await app.configure(
-      configuration(fileSystem, envPrefix: configurationEnvPrefix),
+      configuration(
+        fileSystem,
+        overrideEnvironmentName: app.environment.value,
+        envPrefix: configurationEnvPrefix,
+      ),
     );
 
     // Configure our application to render Jael templates from the `views/` directory.

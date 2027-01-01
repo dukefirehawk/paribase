@@ -1,0 +1,116 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
+import 'package:logging/logging.dart';
+import 'package:paribase_server/src/config/plugins/rethinkdb.dart';
+import 'package:test/test.dart';
+
+/// A proxy of RethinkDB, which the test stops and starts, as the database
+/// restarting.
+class Proxy {
+  final String host;
+  ServerSocket? _server;
+  final _sockets = <Socket>{};
+  var port = 0;
+
+  Proxy(this.host);
+
+  Future<void> start() async {
+    var server = _server = await ServerSocket.bind('127.0.0.1', port);
+    port = server.port;
+    server.listen((client) async {
+      _sockets.add(client);
+      var database = await Socket.connect(host, 28015);
+      _sockets.add(database);
+      void pipe(Socket from, Socket to) =>
+          from.listen(to.add, onError: (Object _) {}, onDone: to.destroy);
+      pipe(client, database);
+      pipe(database, client);
+      client.done.ignore();
+      database.done.ignore();
+    });
+  }
+
+  Future<void> stop() async {
+    await _server?.close();
+    for (var socket in _sockets) {
+      socket.destroy();
+    }
+    _sockets.clear();
+  }
+}
+
+void main() async {
+  var host = Platform.environment['RETHINKDB_HOST'] ?? 'localhost';
+  var reachable = true;
+  try {
+    var socket = await Socket.connect(
+      host,
+      28015,
+      timeout: const Duration(seconds: 2),
+    );
+    socket.destroy();
+  } catch (_) {
+    reachable = false;
+  }
+
+  group('ConnectionKeeper', () {
+    var r = RethinkDb();
+    late Proxy proxy;
+    late Connection connection;
+    late ConnectionKeeper keeper;
+
+    Future<Object?> query() async => r.expr(1).add(1).run(connection);
+
+    setUp(() async {
+      proxy = Proxy(host);
+      await proxy.start();
+      connection = await r.connect(host: '127.0.0.1', port: proxy.port);
+      keeper = ConnectionKeeper(
+        connection,
+        timeout: const Duration(seconds: 5),
+        logger: Logger.detached('test'),
+      );
+    });
+
+    tearDown(() async {
+      keeper.close();
+      await proxy.stop();
+    });
+
+    test('opens a lost connection again, each time', () async {
+      expect(await query(), 2);
+      for (var i = 0; i < 2; i++) {
+        await proxy.stop();
+        // Long enough for attempts to fail.
+        await Future<void>.delayed(const Duration(milliseconds: 2500));
+        await expectLater(query(), throwsA(isA<RqlDriverError>()));
+
+        await proxy.start();
+        await Future<void>.delayed(const Duration(milliseconds: 2500));
+        expect(await query(), 2);
+      }
+    });
+
+    test('opens it again under requests', () async {
+      await proxy.stop();
+      await proxy.start();
+      // Queries go on all the while, also during the login.
+      var succeeded = 0;
+      var stopwatch = Stopwatch()..start();
+      while (stopwatch.elapsed < const Duration(seconds: 8)) {
+        unawaited(query().then((_) => succeeded++, onError: (_) => 0));
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(succeeded, greaterThan(100));
+      expect(await query(), 2);
+    });
+
+    test('leaves a closed one closed', () async {
+      keeper.close();
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      expect(connection.isClosed, isTrue);
+    });
+  }, skip: reachable ? false : 'RethinkDB is not reachable');
+}

@@ -280,12 +280,14 @@ extension _EmailActions on AuthApi {
     var user =
         await _store.user(code.uid!) ??
         (throw const AuthException('INVALID_OOB_CODE'));
-    // A code of an email the user does not have any more, or of a password
-    // reset made before the password or email was changed, is stale.
+    // A code of an email the user does not have any more is stale. So is one
+    // that takes over the account, by its password or email, made before the
+    // user's tokens were revoked, as by a change of password: whoever asked
+    // for it may be who the user locked out.
     if (user.email != code.email && user.email != null) {
       throw const AuthException('INVALID_OOB_CODE');
     }
-    if (code.requestType == 'PASSWORD_RESET' &&
+    if (code.requestType != 'VERIFY_EMAIL' &&
         code.createdAt < user.validSince) {
       throw const AuthException('INVALID_OOB_CODE');
     }
@@ -373,7 +375,7 @@ extension _EmailActions on AuthApi {
           ),
         );
       } catch (_) {
-        await _store.releaseEmail(newEmail, user.uid);
+        await _store.unreserveEmail(newEmail, user.uid);
         rethrow;
       }
       if (user.email != null && user.email != newEmail) {
@@ -438,13 +440,36 @@ extension _EmailActions on AuthApi {
       }
     }
     if (user == null) throw AuthException.internalError;
-    user = await _store.updateUser(
-      user.uid,
-      (u) => u.copyWith(
+    // Whoever made an account of an email that was never verified may not be
+    // its owner, who signs in now: their password, identity providers and
+    // sessions stop working.
+    var takenOver = false;
+    var unlinked = const <ProviderIdentity>[];
+    user = await _store.updateUser(user.uid, (u) {
+      takenOver = !u.emailVerified;
+      var next = u.copyWith(
         emailVerified: true,
         lastLoginAt: now.millisecondsSinceEpoch,
-      ),
-    );
+      );
+      if (!takenOver) return next;
+      unlinked = u.identities;
+      return next.copyWith(
+        passwordHash: null,
+        identities: const [],
+        provider: 'password',
+        validSince: epochSeconds(now),
+      );
+    });
+    if (takenOver) {
+      await _store.deleteRefreshTokens(user.uid);
+      for (var identity in unlinked) {
+        await _store.releaseIdentity(
+          identity.providerId,
+          identity.rawId,
+          user.uid,
+        );
+      }
+    }
     return {
       'kind': 'identitytoolkit#EmailLinkSigninResponse',
       'localId': user.uid,

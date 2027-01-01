@@ -86,15 +86,6 @@ void checkKey(String key, {required int depth}) {
   }
 }
 
-/// Whether [ancestor] is [path] or one of its ancestors.
-bool isPrefixOf(List<String> ancestor, List<String> path) {
-  if (ancestor.length > path.length) return false;
-  for (var i = 0; i < ancestor.length; i++) {
-    if (ancestor[i] != path[i]) return false;
-  }
-  return true;
-}
-
 /// Formats keys as a path, as `/users/alice`.
 String formatPath(List<String> keys) => '/${keys.join('/')}';
 

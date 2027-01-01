@@ -78,7 +78,7 @@ The image includes `config/`. Its values can be overridden without rebuilding th
 | `PARIBASE__AUTH__EMAIL__SMTP__PORT` | `auth.email.smtp.port` |
 | `PARIBASE__AUTH__EMAIL__SMTP__USERNAME` | `auth.email.smtp.username`; the password is `PARIBASE_AUTH_SMTP_PASSWORD`, of the secrets below |
 | `PARIBASE__DATABASE__ENABLED` | `database.enabled`: `true` turns the database API on |
-| `PARIBASE__DATABASE__DEFAULT_RULES` | `database.default_rules` |
+| `PARIBASE__DATABASE__DEFAULT_RULES` | `database.default_rules`: `authenticated` by default, so only signed-in users can read and write until rules are set. `public` lets everyone, for development only |
 | `PARIBASE__DATABASE__AUTO_CREATE_TABLES` | `database.auto_create_tables`: `true` creates a table on the first write under it. Convenient for development; in production, list the tables in `PARIBASE__DATABASE__TABLES` and let `migrate` create them, as concurrent first writes from several servers can create duplicate tables |
 | `PARIBASE__DATABASE__TABLES` | `database.tables`: the tables for `migrate` to create, besides those of the services, as a YAML list: `[users, posts]`. Table names are up to 64 letters, digits and underscores, not starting with an underscore. To add one, add it and run `up -d` again: `migrate` creates only what is missing, and no rebuild is needed |
 

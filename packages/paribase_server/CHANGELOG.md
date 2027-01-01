@@ -1,5 +1,22 @@
 # Change Log
 
+## 1.0.1
+
+### New in 1.0.1
+
+* **Dependencies:** Requires Dart 3.14 or later, and depends on the latest versions of its packages, among them `angel3_framework` 10.7, `belatuk_rethinkdb` 2.1 and `hashlib` 4.
+
+### Fixes in 1.0.1
+
+* **Security:** The production server (`bin/prod.dart`) uses the production configuration when `ANGEL_ENV` is not set. It used that of `config/development.yaml`, whose `public` rules let everyone read and write the database until rules were set.
+* **Security:** The compose file of `contrib/deployment` defaults to `PARIBASE__DATABASE__DEFAULT_RULES=authenticated`, where it was `public`. Set it to `public` to go on without the Auth API, in development only.
+* **Security:** A `PATCH` of many paths no longer holds up the server: the time it took grew with the square of their number, 27 seconds for 20,000 paths, even for a request the rules refused.
+* **Security:** An email change requested before the user's password was changed or their tokens revoked can no longer be completed, so whoever was locked out of an account cannot take it back with an old link.
+* **Security:** Signing in by email link to an account whose email was never verified removes its password, identity providers and sessions, as whoever made it may not have the email. They could still sign in to it.
+* **Auth:** Creating a user whose uid and email are those of an existing one, as by an import run twice, no longer makes the existing user unable to sign in with their email.
+* **Database:** The server reconnects to RethinkDB when the connection is lost, as when the database restarts. Every request failed until the server was restarted.
+* **Database:** The request of a stream is closed when the stream ends, over server-sent events and over a WebSocket. `angel3_framework` 10.5 and later leave this to the handler, so each stream would have kept its request in memory.
+
 ## 1.0.0
 
 * Initial release

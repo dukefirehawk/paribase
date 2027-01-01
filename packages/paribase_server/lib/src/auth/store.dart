@@ -187,6 +187,14 @@ class AuthStore {
         .run(connection);
   }
 
+  /// Undoes [reserveEmail] when the write that needed it failed, unless
+  /// [email] is the one [uid] has: it was the user's before, or another
+  /// request gave it to them meanwhile.
+  Future<void> unreserveEmail(String email, String uid) async {
+    if ((await user(uid))?.email == email) return;
+    await releaseEmail(email, uid);
+  }
+
   /// Writes the new [user], reserving its email first. Throws
   /// [AuthException.emailExists] if another user has the email, and returns
   /// `null` if a user of its uid exists.
@@ -201,14 +209,14 @@ class AuthStore {
         if ((result['first_error'] as String? ?? '').startsWith(
           'Duplicate primary key',
         )) {
-          if (email != null) await releaseEmail(email, user.uid);
+          if (email != null) await unreserveEmail(email, user.uid);
           return null;
         }
         throw StateError('RethinkDB write failed: ${result['first_error']}');
       }
       return user;
     } catch (_) {
-      if (email != null) await releaseEmail(email, user.uid);
+      if (email != null) await unreserveEmail(email, user.uid);
       rethrow;
     }
   }

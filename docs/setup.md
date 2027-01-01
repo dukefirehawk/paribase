@@ -61,7 +61,7 @@ PARIBASE_AUTH_ADMIN_KEYS=<admin key>
 PARIBASE__RETHINKDB__PASSWORD=<a strong password>
 ```
 
-- **`DEFAULT_RULES`:** the compose file defaults to `public`, which lets everyone read and write. `authenticated` lets any signed-in user read and write everything, until you [write rules](#4-write-rules).
+- **`DEFAULT_RULES`:** `authenticated`, the default, lets any signed-in user read and write everything, until you [write rules](#4-write-rules). `public` lets everyone, for development only.
 - **`ISSUER`:** the public URL of the server, which goes into every ID token. In production, set it to the HTTPS URL that clients use.
 - **`SIGN_IN_METHODS`:** only the methods your app uses: `password`, `anonymous`, `email_link` or `custom_token`. Leave out `anonymous` unless you want anyone to be able to get a token, since `authenticated` lets anonymous users in too.
 - **`RETHINKDB__PASSWORD`:** RethinkDB sets it on its first start only. To change it later, change it in RethinkDB too, or delete the data with `down -v`.

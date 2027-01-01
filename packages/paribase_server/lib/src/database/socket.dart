@@ -89,32 +89,39 @@ class StreamSockets {
     // The handshake, as dart:io's WebSocketTransformer makes it, so that the
     // socket is kept: a client that does not read can then be cut off.
     var key = raw.headers.value('sec-websocket-key')!;
-    var response = res.detach()
-      ..statusCode = HttpStatus.switchingProtocols
-      ..headers.add(HttpHeaders.connectionHeader, 'Upgrade')
-      ..headers.add(HttpHeaders.upgradeHeader, 'websocket')
-      ..headers.add(
-        'Sec-WebSocket-Accept',
-        base64.encode(sha1.convert(utf8.encode('$key$_webSocketGuid')).bytes),
-      )
-      ..headers.add('Sec-WebSocket-Protocol', streamsProtocol)
-      ..headers.contentLength = 0;
-    var socket = await response.detachSocket();
-    var webSocket = WebSocket.fromUpgradedSocket(
-      socket,
-      protocol: streamsProtocol,
-      serverSide: true,
-      // dart:io refuses larger frames as it reads them, with 1002; the
-      // limit of messages (1009) is checked as each one comes.
-      maxPayloadLength: maxMessageBytes * 16,
-    )..pingInterval = pingInterval;
-
-    var session = _Session(this, store, webSocket, socket);
-    _sessions.add(session);
+    var response = res.detach();
+    // The framework leaves the request of a detached response open, as it
+    // cannot tell when the connection ends.
     try {
-      await session.run();
+      response
+        ..statusCode = HttpStatus.switchingProtocols
+        ..headers.add(HttpHeaders.connectionHeader, 'Upgrade')
+        ..headers.add(HttpHeaders.upgradeHeader, 'websocket')
+        ..headers.add(
+          'Sec-WebSocket-Accept',
+          base64.encode(sha1.convert(utf8.encode('$key$_webSocketGuid')).bytes),
+        )
+        ..headers.add('Sec-WebSocket-Protocol', streamsProtocol)
+        ..headers.contentLength = 0;
+      var socket = await response.detachSocket();
+      var webSocket = WebSocket.fromUpgradedSocket(
+        socket,
+        protocol: streamsProtocol,
+        serverSide: true,
+        // dart:io refuses larger frames as it reads them, with 1002; the
+        // limit of messages (1009) is checked as each one comes.
+        maxPayloadLength: maxMessageBytes * 16,
+      )..pingInterval = pingInterval;
+
+      var session = _Session(this, store, webSocket, socket);
+      _sessions.add(session);
+      try {
+        await session.run();
+      } finally {
+        _sessions.remove(session);
+      }
     } finally {
-      _sessions.remove(session);
+      await req.close();
     }
   }
 
