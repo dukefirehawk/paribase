@@ -27,6 +27,10 @@ class FakeProvider {
   /// Whether [key] is no longer published.
   var keyWithdrawn = false;
 
+  /// Whether its keys cannot be read, and how often they were asked for.
+  var keysFail = false;
+  var keyRequests = 0;
+
   /// GitHub's access tokens that were issued to another app.
   final foreignTokens = <String>{};
 
@@ -117,6 +121,12 @@ class FakeProvider {
           'jwks_uri': '$base/oidc/jwks',
         };
       case '/oidc/jwks':
+        keyRequests++;
+        if (keysFail) {
+          request.response.statusCode = 503;
+          await request.response.close();
+          return;
+        }
         body = {
           'keys': [if (!keyWithdrawn) key.publicJwk],
         };

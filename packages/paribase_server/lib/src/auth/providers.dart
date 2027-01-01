@@ -227,6 +227,12 @@ class OidcProvider implements IdentityProvider {
   Map<String, JsonWebKey> _keys = const {};
   DateTime? _fetchedAt;
   DateTime? _keysFetchedAt;
+  DateTime? _keysFailedAt;
+  Future<void>? _fetchingKeys;
+
+  /// How long keys are still used after [cacheLifetime] while the provider
+  /// cannot be reached, so that its outages do not stop sign-ins.
+  final Duration staleLifetime;
 
   OidcProvider(
     this.id, {
@@ -235,6 +241,7 @@ class OidcProvider implements IdentityProvider {
     required this.client,
     this.otherIssuers = const {},
     this.cacheLifetime = const Duration(hours: 1),
+    this.staleLifetime = const Duration(hours: 6),
   });
 
   Future<Map<String, Object?>> _document() async {
@@ -262,7 +269,9 @@ class OidcProvider implements IdentityProvider {
 
   /// The key of [kid]. The keys are read again from the provider after
   /// [cacheLifetime], so that one it withdrew is no longer accepted, and once
-  /// a minute at most when [kid] is unknown, as when it rotated them.
+  /// a minute at most when [kid] is unknown, as when it rotated them. When
+  /// they cannot be read, a known key is used for [staleLifetime] more, and
+  /// they are tried again after a minute.
   Future<JsonWebKey?> _key(String? kid) async {
     var key = _keys[kid];
     var fetched = _keysFetchedAt;
@@ -271,6 +280,30 @@ class OidcProvider implements IdentityProvider {
       if (key != null && age < cacheLifetime) return key;
       if (key == null && age < const Duration(minutes: 1)) return null;
     }
+    var usable =
+        key != null &&
+        fetched != null &&
+        DateTime.now().difference(fetched) < cacheLifetime + staleLifetime;
+    var failed = _keysFailedAt;
+    if (usable &&
+        failed != null &&
+        DateTime.now().difference(failed) < const Duration(minutes: 1)) {
+      return key;
+    }
+    try {
+      // Sign-ins at the same time wait for the same answer.
+      await (_fetchingKeys ??= _fetchKeys().whenComplete(
+        () => _fetchingKeys = null,
+      ));
+    } on AuthException {
+      _keysFailedAt = DateTime.now();
+      if (usable) return key;
+      rethrow;
+    }
+    return _keys[kid];
+  }
+
+  Future<void> _fetchKeys() async {
     var set = await _getJson(client, _endpoint(await _document(), 'jwks_uri'));
     _keysFetchedAt = DateTime.now();
     _keys = {
@@ -280,7 +313,7 @@ class OidcProvider implements IdentityProvider {
             Map<String, dynamic>.from(json),
           )!,
     };
-    return _keys[kid];
+    _keysFailedAt = null;
   }
 
   /// The profile of an ID token of this provider, of one of the client ids,

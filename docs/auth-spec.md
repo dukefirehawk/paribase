@@ -429,7 +429,7 @@ Users can sign in with the identity providers of `auth.providers`:
 
 A provider is enabled by being configured: `auth.sign_in_methods` does not list them.
 
-**ID tokens** of OpenID providers are checked against the provider's keys, which are read from its discovery document and kept for an hour, after which a key that the provider withdrew is no longer accepted. An unknown `kid` reads them again, at most once a minute.
+**ID tokens** of OpenID providers are checked against the provider's keys, which are read from its discovery document and kept for an hour, after which a key that the provider withdrew is no longer accepted. While the provider cannot be reached, they are kept for 6 hours more, and tried again once a minute. An unknown `kid` reads them again, at most once a minute.
 - **Algorithms:** RS256 or ES256.
 - **Issuer and audience:** the `iss` must be the issuer, and the `aud` one of the `client_id` and `client_ids` of the provider. Those of the Android and iOS apps of Google are accepted too.
 - **Times:** the token must not have expired, nor have been issued in the future.

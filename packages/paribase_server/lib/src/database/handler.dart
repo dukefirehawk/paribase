@@ -7,6 +7,7 @@ import 'package:angel3_framework/http.dart' show HttpResponseContext;
 import 'package:http_parser/http_parser.dart';
 import 'package:logging/logging.dart';
 
+import 'backlog.dart';
 import 'errors.dart';
 import 'paths.dart';
 import 'push_ids.dart';
@@ -69,6 +70,7 @@ class DatabaseApi {
     Duration socketPingInterval = const Duration(seconds: 30),
     Duration socketReauthenticationTimeout = const Duration(seconds: 60),
     int socketMaxQueuedBytes = 1024 * 1024,
+    Duration socketStallTimeout = const Duration(seconds: 10),
   }) : _pushIds = pushIds ?? PushIdGenerator(),
        _logger = logger ?? Logger('paribase.database') {
     sockets = StreamSockets(
@@ -78,6 +80,7 @@ class DatabaseApi {
       pingInterval: socketPingInterval,
       reauthenticationTimeout: socketReauthenticationTimeout,
       maxQueuedBytes: socketMaxQueuedBytes,
+      stallTimeout: socketStallTimeout,
     );
   }
 
@@ -350,9 +353,11 @@ class DatabaseApi {
     }
 
     var closed = false;
+    late Backlog backlog;
     void close() {
       if (closed) return;
       closed = true;
+      backlog.end();
       events.cancel();
     }
 
@@ -367,33 +372,38 @@ class DatabaseApi {
       socket.destroy();
     }
 
+    backlog = Backlog(
+      maxBytes: sockets.maxQueuedBytes,
+      stallTimeout: sockets.stallTimeout,
+      onStalled: () {
+        _logger.info('A stream was cut off: its client stopped reading.');
+        cut();
+      },
+    );
+
     // Writes one at a time, as a socket cannot be written to while it is
     // flushed.
     Future<void> writing = Future.value();
     var lastWrite = DateTime.now();
-    // The events not sent yet, and the size of those that wait for the one
-    // being written. A client that reads too slowly is cut off, as over a
-    // WebSocket, rather than its events kept in memory without bound.
-    var unsent = 0, waiting = 0;
+    // The events not sent yet: those after the first wait, in the backlog. A
+    // client that stops reading is cut off, as over a WebSocket, rather than
+    // its events kept in memory without bound.
+    var unsent = 0;
     void send(String event, Object? data) {
       if (closed) return;
       lastWrite = DateTime.now();
       var text = 'event: $event\ndata: ${jsonEncode(data)}\n\n';
       var waits = unsent++ > 0;
-      if (waits) {
-        waiting += text.length;
-        if (waiting > sockets.maxQueuedBytes) {
-          _logger.info('A stream was cut off: its client reads too slowly.');
-          return cut();
-        }
-      }
+      if (waits) backlog.add(text.length);
+      if (closed) return;
       writing = writing
           .then<void>((_) async {
-            if (waits) waiting -= text.length;
+            if (waits) backlog.remove(text.length);
             if (closed) return;
             socket.write(text);
             await socket.flush();
             unsent--;
+            backlog.progress();
           })
           .catchError((Object _) => close());
     }
@@ -624,28 +634,23 @@ class DatabaseApi {
 
   /// Checks that no path of [writes] is another one, or an ancestor of it.
   ///
-  /// The paths are added to a tree one by one, so that the time taken grows
-  /// with their number, not its square: it runs before the rules are checked,
-  /// for anyone's request.
+  /// Sorted, a path comes right before those below it, so each is compared
+  /// with the next only. It runs before the rules are checked, for anyone's
+  /// request: the time and the memory it takes must not grow with the square
+  /// of the number of paths, nor with the number of their keys.
   static void _checkNoOverlap(List<PathWrite> writes) {
-    var root = _PathNode();
-    for (var write in writes) {
-      var node = root;
-      for (var key in write.keys) {
-        if (node.path case var ancestor?) _overlap(ancestor, write.keys);
-        node = node.children[key] ??= _PathNode();
+    // Keys have no control characters, so the separator sorts before them.
+    var paths = [for (var write in writes) '${write.keys.join('\u0000')}\u0000']
+      ..sort();
+    for (var i = 1; i < paths.length; i++) {
+      if (paths[i].startsWith(paths[i - 1])) {
+        _overlap(_keysOf(paths[i - 1]), _keysOf(paths[i]));
       }
-      if (node.path case var same?) _overlap(same, write.keys);
-      if (node.children.isNotEmpty) {
-        var below = node;
-        while (below.path == null) {
-          below = below.children.values.first;
-        }
-        _overlap(write.keys, below.path!);
-      }
-      node.path = write.keys;
     }
   }
+
+  static List<String> _keysOf(String path) =>
+      path.substring(0, path.length - 1).split('\u0000');
 
   static Never _overlap(List<String> ancestor, List<String> path) =>
       throw DatabaseException.badRequest(
@@ -735,12 +740,4 @@ class DatabaseApi {
   static String _encode(Object? value, {required bool pretty}) => pretty
       ? const JsonEncoder.withIndent('  ').convert(value)
       : jsonEncode(value);
-}
-
-/// A key of the paths of an update, for [DatabaseApi._checkNoOverlap].
-class _PathNode {
-  final children = <String, _PathNode>{};
-
-  /// The path that ends here, if one does.
-  List<String>? path;
 }

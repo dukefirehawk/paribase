@@ -9,6 +9,10 @@ const maxKeyBytes = 768;
 /// primary key.
 const maxDocumentKeyBytes = 127;
 
+/// The most keys of a path: the deepest that `belatuk_rethinkdb` can write.
+/// Firebase's limit is 32.
+const maxPathDepth = 20;
+
 final _tableKey = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_]{0,63}$');
 
 /// Parses the path of a database request, such as `/users/alice.json`, into
@@ -44,8 +48,14 @@ List<String> splitPath(String path, {bool decode = false}) {
 }
 
 /// Checks the keys of a path: each must be a valid key, the first (a table)
-/// a valid table key, and the second (a document) a valid document key.
+/// a valid table key, and the second (a document) a valid document key. A
+/// path has [maxPathDepth] keys at most.
 void checkPath(List<String> keys) {
+  if (keys.length > maxPathDepth) {
+    throw const DatabaseException.badRequest(
+      'A path must not have more than $maxPathDepth keys.',
+    );
+  }
   for (var i = 0; i < keys.length; i++) {
     checkKey(keys[i], depth: i + 1);
   }

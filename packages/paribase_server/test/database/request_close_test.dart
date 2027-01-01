@@ -19,7 +19,11 @@ void main() {
 
   setUp(() async {
     requestClosed = Completer<void>();
-    api = DatabaseApi(MemoryStore(), security: DatabaseSecurity.allowAll());
+    api = DatabaseApi(
+      MemoryStore(),
+      security: DatabaseSecurity.allowAll(),
+      socketStallTimeout: const Duration(milliseconds: 500),
+    );
     var app = Angel()
       ..fallback((req, res) {
         req.shutdownHooks.add(requestClosed.complete);
@@ -50,6 +54,56 @@ void main() {
 
     client.close(force: true);
     await requestClosed.future.timeout(const Duration(seconds: 5));
+  });
+
+  group('a client that reads gets all of a large write', () {
+    // Events made at once, of more than the 1 MB that may wait for a client
+    // that does not read.
+    Future<void> write() => Future.wait([
+      for (var i = 0; i < 31; i++)
+        api.store!.write([
+          PathWrite(['many', 'v'], '$i${'x' * 100000}'),
+        ]),
+    ]);
+
+    test('over server-sent events', () async {
+      var client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      var request = await client.getUrl(base.resolve('/many.json'));
+      request.headers.set('accept', 'text/event-stream');
+      var response = await request.close();
+      var started = Completer<void>(), done = Completer<void>();
+      var received = 0;
+      response.listen((bytes) {
+        if (!started.isCompleted) started.complete();
+        received += bytes.length;
+        if (received > 3000000 && !done.isCompleted) done.complete();
+      }, onError: (Object _) {});
+      await started.future;
+      await write();
+      await done.future.timeout(const Duration(seconds: 10));
+      expect(requestClosed.isCompleted, isFalse);
+    });
+
+    test('over a WebSocket', () async {
+      var socket = await WebSocket.connect(
+        'ws://${base.authority}$streamsPath',
+        protocols: [streamsProtocol],
+      );
+      addTearDown(socket.close);
+      var started = Completer<void>(), done = Completer<void>();
+      var received = 0;
+      socket.listen((message) {
+        if (!started.isCompleted) started.complete();
+        received += (message as String).length;
+        if (received > 3000000 && !done.isCompleted) done.complete();
+      });
+      socket.add('{"type": "subscribe", "id": "s", "path": "/many"}');
+      await started.future;
+      await write();
+      await done.future.timeout(const Duration(seconds: 10));
+      expect(requestClosed.isCompleted, isFalse);
+    });
   });
 
   group('a client that stops reading', () {

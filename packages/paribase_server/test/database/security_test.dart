@@ -645,8 +645,34 @@ void main() async {
         database: database,
         defaults: RuleSet.public,
       );
-      await rules.ready;
+      await expectLater(
+        rules.ready,
+        throwsA(
+          isA<DatabaseException>().having((e) => e.statusCode, 'status', 503),
+        ),
+      );
       expect(rules.current.checkRead(['users'], null), Decision.deny);
+
+      // Requests are told to try again, rather than that they are denied, and
+      // the rules are not shown as empty.
+      var app = Angel()
+        ..fallback(
+          DatabaseApi(
+            MemoryStore(),
+            security: DatabaseSecurity(rules: rules, adminKeys: {adminKey}),
+          ).handleRequest,
+        );
+      var client = await connectTo(app);
+      expect((await client.get(Uri.parse('/users.json'))).statusCode, 503);
+      var admin = {'authorization': 'Bearer $adminKey'};
+      var stored = await client.get(
+        Uri.parse('/.settings/rules.json'),
+        headers: admin,
+      );
+      expect(stored.statusCode, 503);
+      var read = await client.get(Uri.parse('/users.json'), headers: admin);
+      expect(read.statusCode, 200);
+      await client.close();
       await rules.close();
     });
 

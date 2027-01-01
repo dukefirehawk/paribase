@@ -8,7 +8,7 @@ import 'package:file/local.dart';
 import 'package:logging/logging.dart';
 import 'package:paribase_server/paribase_server.dart';
 import 'package:paribase_server/src/config/config.dart'
-    show configurationEnvPrefix;
+    show configurationEnvPrefix, environmentName;
 
 void main() async {
   hierarchicalLoggingEnabled = true;
@@ -19,6 +19,10 @@ void main() async {
   // until it is restarted.
   var config = await loadStandaloneConfiguration(
     const LocalFileSystem(),
+    overrideEnvironmentName: environmentName(
+      const LocalFileSystem(),
+      angelEnv.value,
+    ),
     onWarning: stderr.writeln,
     envPrefix: configurationEnvPrefix,
   );

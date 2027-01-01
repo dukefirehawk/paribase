@@ -5,7 +5,7 @@ import 'package:angel3_production/angel3_production.dart';
 import 'package:file/local.dart';
 import 'package:paribase_server/paribase_server.dart';
 import 'package:paribase_server/src/config/config.dart'
-    show configurationEnvPrefix;
+    show configurationEnvPrefix, environmentName;
 
 // The application runs without a reflector, so it needs no `dart:mirrors`, and
 // can be compiled with `dart compile exe`.
@@ -29,7 +29,10 @@ void main(List<String> args) async =>
 Future<List<String>> _withConfiguredAddress(List<String> args) async {
   var config = await loadStandaloneConfiguration(
     const LocalFileSystem(),
-    overrideEnvironmentName: Runner.environment.value,
+    overrideEnvironmentName: environmentName(
+      const LocalFileSystem(),
+      Runner.environment.value,
+    ),
     onWarning: stderr.writeln,
     envPrefix: configurationEnvPrefix,
   );

@@ -143,7 +143,6 @@ class DatabaseSecurity {
     RequestContext req,
     Map<String, String> query,
   ) async {
-    await rules.ready;
     var header = req.headers?.value('authorization');
     String? bearer;
     if (header != null) {
@@ -172,11 +171,12 @@ class DatabaseSecurity {
     String? token, {
     bool admin = true,
   }) async {
-    await rules.ready;
-    if (token == null) return Requester.anonymous;
-    if (admin && adminKeys.any((key) => _equal(key, token))) {
+    // Admins do not need the rules.
+    if (token != null && admin && adminKeys.any((key) => _equal(key, token))) {
       return Requester.administrator;
     }
+    await rules.ready;
+    if (token == null) return Requester.anonymous;
 
     var verifier = idTokens;
     if (verifier == null) throw const DatabaseException(401, 'Invalid token.');
@@ -337,7 +337,13 @@ class RethinkRules implements RulesSource {
   static final _denyAll = RuleSet.parse('{"rules": {}}');
 
   RuleSet _current = _denyAll;
-  final _ready = Completer<void>();
+
+  /// Whether [_current] are the rules, rather than [_denyAll] until they are
+  /// read.
+  var _known = false;
+
+  /// Completes once the rules were read, or could not be.
+  final _tried = Completer<void>();
   final _changes = StreamController<void>.broadcast(sync: true);
   Cursor? _feed;
   Timer? _retry;
@@ -356,7 +362,12 @@ class RethinkRules implements RulesSource {
   Table get _table => r.db(database).table('_rules');
 
   @override
-  Future<void> get ready => _ready.future;
+  Future<void> get ready async {
+    if (!_known) await _tried.future;
+    if (!_known) {
+      throw const DatabaseException(503, 'The rules are not available yet.');
+    }
+  }
 
   @override
   RuleSet get current => _current;
@@ -401,7 +412,8 @@ class RethinkRules implements RulesSource {
       }
     }
     _current = rules;
-    if (!_ready.isCompleted) _ready.complete();
+    _known = true;
+    if (!_tried.isCompleted) _tried.complete();
     _changes.add(null);
   }
 
@@ -411,13 +423,14 @@ class RethinkRules implements RulesSource {
     if (error is RqlError && error.message.contains('does not exist')) {
       // No rules were ever saved: the defaults apply until some are.
       _current = defaults;
+      _known = true;
     } else {
-      // The last rules read go on applying.
+      // The last rules read go on applying. Without any, nothing is allowed.
       _logger.warning('The rules feed failed: retrying.', error);
     }
-    if (!_ready.isCompleted) _ready.complete();
+    if (!_tried.isCompleted) _tried.complete();
     _retry?.cancel();
-    _retry = Timer(const Duration(seconds: 5), _follow);
+    _retry = Timer(Duration(seconds: _known ? 5 : 1), _follow);
   }
 
   @override
@@ -435,6 +448,7 @@ class RethinkRules implements RulesSource {
         )
         .run(connection);
     _current = rules;
+    _known = true;
     _changes.add(null);
     if (_feed == null) {
       _retry?.cancel();

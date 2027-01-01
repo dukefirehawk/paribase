@@ -118,4 +118,29 @@ void main() async {
       expect(keeper.connection, same(opened));
     });
   }, skip: reachable ? false : 'RethinkDB is not reachable');
+
+  test('an attempt that the server does not answer leaves no socket', () async {
+    // On every address, as RETHINKDB_HOST may name another than 127.0.0.1.
+    var silent = await ServerSocket.bind(InternetAddress.anyIPv4, 0);
+    addTearDown(silent.close);
+    var closed = Completer<void>();
+    silent.listen((socket) {
+      socket.listen(
+        (_) {},
+        onDone: closed.complete,
+        onError: (Object _) => closed.complete(),
+      );
+    });
+    await expectLater(
+      connectToRethinkDb({
+        'rethinkdb': {
+          'host': '127.0.0.1',
+          'port': silent.port,
+          'timeout_in_seconds': 1,
+        },
+      }),
+      throwsA(isA<TimeoutException>()),
+    );
+    await closed.future.timeout(const Duration(seconds: 3));
+  });
 }

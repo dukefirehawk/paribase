@@ -8,6 +8,7 @@ import 'package:angel3_framework/http.dart';
 import 'package:crypto/crypto.dart';
 import 'package:logging/logging.dart';
 
+import 'backlog.dart';
 import 'errors.dart';
 import 'paths.dart';
 import 'security.dart';
@@ -40,9 +41,10 @@ class StreamSockets {
   final int maxSubscriptions;
   final int maxMessageBytes;
 
-  /// How much can wait to be sent to a client that reads too slowly before
-  /// the connection is closed.
+  /// How much can wait to be sent to a client that takes nothing for
+  /// [stallTimeout] before the connection is closed: see [Backlog].
   final int maxQueuedBytes;
+  final Duration stallTimeout;
 
   final _sessions = <_Session>{};
 
@@ -55,6 +57,7 @@ class StreamSockets {
     this.maxSubscriptions = 100,
     this.maxMessageBytes = 64 * 1024,
     this.maxQueuedBytes = 1024 * 1024,
+    this.stallTimeout = const Duration(seconds: 10),
   });
 
   /// The number of open connections.
@@ -85,6 +88,8 @@ class StreamSockets {
     if (store == null) {
       throw const DatabaseException(503, 'The database is not available.');
     }
+    // A 503 until the rules are read, for the client to try again.
+    await security.rules.ready;
 
     // The handshake, as dart:io's WebSocketTransformer makes it, so that the
     // socket is kept: a client that does not read can then be cut off.
@@ -136,15 +141,13 @@ class StreamSockets {
 /// be told apart: the socket stops taking messages, which pauses [_messages].
 class _Outbox {
   final WebSocket _webSocket;
-  final int _limit;
-  final void Function() _onOverflow;
+  final Backlog _backlog;
   final _messages = StreamController<String>();
   final _queue = Queue<String>();
-  var _queued = 0;
   var _closed = false;
   late final Future<void> _sent;
 
-  _Outbox(this._webSocket, this._limit, this._onOverflow) {
+  _Outbox(this._webSocket, this._backlog) {
     _messages
       ..onListen = _drain
       ..onResume = _drain;
@@ -156,8 +159,7 @@ class _Outbox {
     var text = jsonEncode(message);
     if (_messages.isPaused || _queue.isNotEmpty) {
       _queue.add(text);
-      _queued += text.length;
-      if (_queued > _limit) _onOverflow();
+      _backlog.add(text.length);
       return;
     }
     _messages.add(text);
@@ -166,15 +168,17 @@ class _Outbox {
   void _drain() {
     while (_queue.isNotEmpty && !_messages.isPaused) {
       var text = _queue.removeFirst();
-      _queued -= text.length;
+      _backlog.remove(text.length);
       _messages.add(text);
     }
+    _backlog.progress();
   }
 
   /// Sends what waits, then closes the WebSocket with [code].
   Future<void> close(int code, String reason) async {
     if (_closed) return;
     _closed = true;
+    _backlog.end();
     _drain();
     _queue.clear();
     await _messages.close();
@@ -187,8 +191,8 @@ class _Outbox {
   /// Drops what waits, as the connection is cut off.
   void abandon() {
     _closed = true;
+    _backlog.end();
     _queue.clear();
-    _queued = 0;
   }
 }
 
@@ -211,7 +215,14 @@ class _Session {
   var _closed = false;
 
   _Session(this.server, this.store, this.webSocket, this.socket) {
-    outbox = _Outbox(webSocket, server.maxQueuedBytes, _cutOff);
+    outbox = _Outbox(
+      webSocket,
+      Backlog(
+        maxBytes: server.maxQueuedBytes,
+        stallTimeout: server.stallTimeout,
+        onStalled: _cutOff,
+      ),
+    );
   }
 
   DatabaseSecurity get security => server.security;
@@ -243,11 +254,11 @@ class _Session {
     await outbox.close(code, reason);
   }
 
-  /// Cuts off a client that reads too slowly: the close frame would wait
+  /// Cuts off a client that stopped reading: the close frame would wait
   /// behind what it does not read.
   void _cutOff() {
     if (_closed) return;
-    server.logger.info('A stream socket read too slowly, and was cut off.');
+    server.logger.info('A stream socket stopped reading, and was cut off.');
     outbox.abandon();
     unawaited(_stop());
     socket.destroy();

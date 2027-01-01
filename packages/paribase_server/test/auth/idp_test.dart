@@ -275,6 +275,41 @@ void main() async {
         },
       );
 
+      test('an outage of the provider does not stop sign-ins', () async {
+        OidcProvider oidc({required Duration stale}) => OidcProvider(
+          'oidc.test',
+          issuer: provider.issuer,
+          settings: const ProviderSettings(
+            clientId: FakeProvider.clientId,
+            clientIds: {FakeProvider.clientId},
+          ),
+          client: http.Client(),
+          cacheLifetime: const Duration(milliseconds: 300),
+          staleLifetime: stale,
+        );
+        var token = provider.idToken('sub-1');
+        var lasting = oidc(stale: const Duration(hours: 1));
+        var brief = oidc(stale: const Duration(milliseconds: 100));
+        await lasting.verifyIdToken(token);
+        await brief.verifyIdToken(token);
+
+        provider.keysFail = true;
+        addTearDown(() => provider.keysFail = false);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        provider.keyRequests = 0;
+        await Future.wait([
+          for (var i = 0; i < 3; i++) lasting.verifyIdToken(token),
+        ]);
+        await lasting.verifyIdToken(token);
+        // Asked once for all of them, and not again for a minute.
+        expect(provider.keyRequests, 1);
+        // Not for ever: a key may have been withdrawn.
+        await expectLater(
+          brief.verifyIdToken(token),
+          throwsA(isA<AuthException>()),
+        );
+      });
+
       test('refuses disabled users', () async {
         var response = await signIn(provider.idToken('sub-1'));
         await store.updateUser(

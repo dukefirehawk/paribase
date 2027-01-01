@@ -2,10 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:angel3_configuration/angel3_configuration.dart';
+import 'package:angel3_production/angel3_production.dart' show Runner;
 import 'package:file/local.dart';
 import 'package:paribase_server/src/auth/tokens.dart';
 import 'package:paribase_server/src/config/config.dart'
-    show configurationEnvPrefix;
+    show configurationEnvPrefix, environmentName;
 
 /// Mints a custom token (docs/auth-spec.md, 3.4), signed with an HS256 secret
 /// of `auth.custom_token_keys`, for development and scripts:
@@ -53,6 +54,10 @@ void main(List<String> args) async {
 
   var configuration = await loadStandaloneConfiguration(
     const LocalFileSystem(),
+    overrideEnvironmentName: environmentName(
+      const LocalFileSystem(),
+      Runner.environment.value,
+    ),
     envPrefix: configurationEnvPrefix,
   );
   var keys =

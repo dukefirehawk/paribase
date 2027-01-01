@@ -19,12 +19,15 @@
 * **Deployment:** The compose file passes on `PARIBASE_AUTH_SMTP_PASSWORD` and the client secrets of Google and GitHub, as its README says. They were ignored.
 * **Security:** GitHub access tokens issued to another app are refused: that app could use them to sign in as its users. Checking them needs GitHub's `client_secret`, so `signInWithCredential` with GitHub fails without it. Set `PARIBASE_AUTH_GITHUB_COM_CLIENT_SECRET`.
 * **Security:** With `trust_x_forwarded_for`, the client's IP is the one that the proxy added to `X-Forwarded-For`, where it was the first, which a client can forge to get past the limits by IP. Behind more than one proxy, set the new `auth.rate_limits.trusted_proxies` to their number, or all clients share the limits of one.
-* **Security:** A key that an OpenID provider withdrew is refused after an hour, where it was accepted until the server was restarted.
-* **Security:** When the stored rules cannot be read as the server starts, nothing is allowed until they can, where `default_rules` applied.
-* **Database:** A server-sent events stream whose client stops reading is ended once more than 1 MB waits for it, where its events were kept in memory without bound, or within seconds once its token or the rules no longer allow it.
+* **Security:** A key that an OpenID provider withdrew is refused after an hour, where it was accepted until the server was restarted. While the provider cannot be reached, the keys last read are used for 6 hours more.
+* **Security:** When the stored rules cannot be read as the server starts, requests get `503` until they can, where `default_rules` applied. Requests with an admin key, which need no rules, are served.
+* **Security:** A path of more than 20 keys is refused (`400`), where writing it was a `500`, as it is deeper than can be stored. One `PATCH` with a path of millions could use up the server's memory.
+* **Database:** A server-sent events stream whose client stops reading is ended once more than 1 MB waits for it and it took nothing for 10 seconds, where its events were kept in memory without bound, or within seconds once its token or the rules no longer allow it.
 * **Auth:** A `continueUrl`, `continueUri` or `requestUri` of an app's own scheme (`myapp://…`) is refused as any other that is not allowed, where it was a `500`.
 * **Auth:** Linking an identity provider twice at once no longer unlinks it, and redirect sign-ins that were never completed are deleted from the database.
 * **Auth:** Creating a user whose uid and email are those of an existing one, as by an import run twice, no longer makes the existing user unable to sign in with their email.
+* **Database:** A WebSocket of streams whose client reads is no longer closed when a large write makes more than 1 MB of messages at once.
+* **Configuration:** `bin/migrate.dart` and `bin/token.dart` read the production configuration when `ANGEL_ENV` is not set, as the production server does, and no longer that of development. `ANGEL_ENV` can still be set in `config/.env`.
 * **Database:** The server reconnects to RethinkDB when the connection is lost, as when the database restarts. Every request failed until the server was restarted.
 * **Database:** The request of a stream is closed when the stream ends, over server-sent events and over a WebSocket. `angel3_framework` 10.5 and later leave this to the handler, so each stream would have kept its request in memory.
 

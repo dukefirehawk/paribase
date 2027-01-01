@@ -1,8 +1,11 @@
 // Configuration of the PariBase server.
 
+import 'dart:io' show Platform;
+
 import 'package:angel3_configuration/angel3_configuration.dart';
 import 'package:angel3_framework/angel3_framework.dart';
 import 'package:angel3_jael/angel3_jael.dart';
+import 'package:dotenv/dotenv.dart';
 import 'package:file/file.dart';
 
 import 'plugins/plugins.dart' as plugins;
@@ -13,6 +16,18 @@ import 'plugins/plugins.dart' as plugins;
 /// converted to the type of the one they override.
 const configurationEnvPrefix = 'PARIBASE';
 
+/// The environment whose file of `config/` is read: `ANGEL_ENV`, of the
+/// process or else of `config/.env`, or [byDefault], that of the program.
+///
+/// Every program of `bin/` must use it, so that they read the same settings.
+String environmentName(FileSystem fileSystem, String byDefault) {
+  if ((Platform.environment['ANGEL_ENV'] ?? '').isNotEmpty) return byDefault;
+  var file = fileSystem.directory('config').childFile('.env');
+  if (!file.existsSync()) return byDefault;
+  var name = (DotEnv(quiet: true)..load([file.path]))['ANGEL_ENV'] ?? '';
+  return name.isEmpty ? byDefault : name;
+}
+
 /// This is a perfect place to include configuration and load plug-ins.
 AngelConfigurer configureServer(FileSystem fileSystem) {
   return (Angel app) async {
@@ -22,7 +37,10 @@ AngelConfigurer configureServer(FileSystem fileSystem) {
     await app.configure(
       configuration(
         fileSystem,
-        overrideEnvironmentName: app.environment.value,
+        overrideEnvironmentName: environmentName(
+          fileSystem,
+          app.environment.value,
+        ),
         envPrefix: configurationEnvPrefix,
       ),
     );

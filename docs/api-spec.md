@@ -46,7 +46,8 @@ Key rules:
 - A key is 1 to 768 bytes of UTF-8. It must not contain `.`, `$`, `#`, `[`, `]`, `/` or the ASCII control characters 0–31 and 127, as in Firebase.
 - **Table keys** (depth 1) must match `[A-Za-z0-9_]{1,64}` and must not start with `_`, as they become RethinkDB table names. Keys starting with `_` are reserved for PariBase's own tables (e.g. `_rules`).
 - **Document keys** (depth 2) must be at most 127 bytes, the RethinkDB primary key limit.
-- A key that breaks these rules is a `400`.
+- A path has at most 20 keys, the deepest that can be written to RethinkDB. Firebase allows 32.
+- A path or key that breaks these rules is a `400`.
 - URL-encoded keys are decoded before they are checked.
 
 ### 2.2 Document storage
@@ -252,7 +253,7 @@ event: keep-alive
 data: null
 ```
 
-The response is `200` with `Content-Type: text/event-stream` and `Cache-Control: no-cache`, and stays open until the client closes it. A client that reads so slowly that more than 1 MB of events waits to be sent to it is disconnected.
+The response is `200` with `Content-Type: text/event-stream` and `Cache-Control: no-cache`, and stays open until the client closes it. A client is disconnected when more than 1 MB of events waits to be sent to it and it took nothing for 10 seconds, or when more than 32 MB waits.
 
 | Event | Data | Sent |
 |---|---|---|
@@ -377,7 +378,7 @@ Each subscription is followed as a stream of [7.1](#71-changefeeds) is, by its o
 
 - **Pings:** the server sends a WebSocket ping every 30 seconds, which browsers answer by themselves, and closes the connection if no pong comes within 30 seconds after.
 - **Application-level pings:** a client can also send `{"type": "ping"}`, answered by `{"type": "pong"}`, to check the connection from its side.
-- **Slow clients:** when the client reads so slowly that more than 1 MB of messages waits to be sent to it, the server closes the connection with `4000` (too slow), rather than keep its events in memory without bound.
+- **Slow clients:** when more than 1 MB of messages waits to be sent to the client and it took nothing for 10 seconds, or when more than 32 MB waits, the server closes the connection with `4000` (too slow), rather than keep its events in memory without bound.
 - **When the server stops:** it closes connections with `1001` (going away).
 - **When the connection closes,** whoever closes it, every subscription and its changefeeds are stopped.
 
@@ -471,7 +472,7 @@ PariBase supports a subset of Firebase's rules language, so that rules written f
 - **Writes:**
   - a `POST` is checked at the path of its new child;
   - a `PATCH` is checked at each path it writes, and writes nothing unless every path is allowed.
-- **Defaults:** when no rules are set, the `default_rules` of the `database` section apply.
+- **Defaults:** when no rules are set, the `default_rules` of the `database` section apply. While the stored rules cannot be read after the server starts, requests are answered `503`, except those with an admin key.
   - `authenticated` (the default) allows reads and writes by signed-in users only.
   - `public` allows everything. It is meant for development only: `config/development.yaml` sets it, so that requests without tokens work there.
 - **More of the language:** `.validate`, `data`, `newData`, `now`, operators and methods are in [8.3](#83-data-in-rules) (phase 6a). `.matches()`, `data` in `.read` and `root` are in [8.4](#84-regular-expressions-data-in-reads-and-root) (phase 6b). `.indexOn` is not planned.

@@ -501,6 +501,27 @@ void apiTests(
     });
   });
 
+  test('a path has 20 keys at most', () async {
+    var path = ['users', for (var i = 1; i < 20; i++) 'a'].join('/');
+    var ok = await client.patch(Uri.parse('/.json'), body: '{"$path": 1}');
+    expect(ok.statusCode, 200);
+    for (var response in [
+      await client.patch(Uri.parse('/.json'), body: '{"$path/a": 1}'),
+      await client.get(Uri.parse('/$path/a.json')),
+    ]) {
+      expect(response.statusCode, 400);
+      expect(response.body, contains('20 keys'));
+    }
+  });
+
+  test('a PATCH may name paths whose keys start alike', () async {
+    var response = await client.patch(
+      Uri.parse('/users.json'),
+      body: '{"a/b": 1, "a-c/b": 2, "ab": {"c": 3}, "a/b!": 4, "a/bc": 5}',
+    );
+    expect(response.statusCode, 200);
+  });
+
   test('PATCH must not name a path and its ancestor', () async {
     expect(
       await patch('/users.json', {'alice': 1, 'alice/name': 'Alice'}),
