@@ -13,7 +13,13 @@
 
 ## Usage
 
-From `packages/paribase_server`:
+From `packages/paribase_server`, set the password of the database in a `.env` file, once. Every `podman-compose` command below needs it, and git ignores the file:
+
+```bash
+(umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
+```
+
+Then:
 
 ```bash
 # Build the image, and start the database, the migrations and the server
@@ -39,11 +45,11 @@ Set these in the environment, or in a `.env` file in this folder:
 
 | Variable | Default | |
 | --- | --- | --- |
-| `PARIBASE__RETHINKDB__PASSWORD`, or `DB_PASSWORD` | `App1970#` | The password of RethinkDB's `admin` user |
+| `PARIBASE__RETHINKDB__PASSWORD` | None: required | The password of RethinkDB's `admin` user |
 | `APP_PORT` | `3000` | The host port of the server |
 | `PARIBASE_VERSION` | `latest` | The tag of the image `localhost/paribase`, which `--build` builds and both `migrate` and `server` run. It is also recorded in the image's `org.opencontainers.image.version` label |
 
-`rethinkdb` sets the password on its first start only. To change it afterwards, delete the data with `down -v`, or change it in the database.
+`rethinkdb` sets the password on its first start only. To change it afterwards, delete the data with `down -v`, or change it in the database. Data made when the password had a default, `App1970#`, still has that password: set it as `PARIBASE__RETHINKDB__PASSWORD='App1970#'` to go on with the data, then change it in both.
 
 The server and the migrations connect to RethinkDB with the `rethinkdb` section of `config/`, which these variables override:
 
@@ -53,13 +59,13 @@ The server and the migrations connect to RethinkDB with the `rethinkdb` section 
 | `PARIBASE__RETHINKDB__PORT` | `28015`, of `config/` | `rethinkdb.port` |
 | `PARIBASE__RETHINKDB__DATABASE_NAME` | `appdb`, of `config/` | `rethinkdb.database_name` |
 | `PARIBASE__RETHINKDB__USERNAME` | `admin`, of `config/` | `rethinkdb.username` |
-| `PARIBASE__RETHINKDB__PASSWORD` | `DB_PASSWORD`, or `App1970#` | `rethinkdb.password`; it also sets the password of the `rethinkdb` service |
+| `PARIBASE__RETHINKDB__PASSWORD` | None: required | `rethinkdb.password`; it also sets the password of the `rethinkdb` service |
 
 With another host, the `rethinkdb` service still starts, but nothing uses it.
 
 The server also reads `RETHINKDB_HOST`, `RETHINKDB_USERNAME` and `RETHINKDB_PASSWORD`, which take precedence over `config/` and so over these. `compose.yaml` does not pass them on.
 
-RethinkDB's web UI is not published. To open it at <http://localhost:8080>, uncomment `ports` of `rethinkdb` in `compose.yaml`.
+RethinkDB's web UI is not published. It asks for no password, and can read and change everything. To open it at <http://localhost:8080>, in development only, uncomment `ports` of `rethinkdb` in `compose.yaml`.
 
 ### Overriding `config/`
 
@@ -93,7 +99,7 @@ A value is converted to the type of the one it overrides; one that cannot be, as
 | `PARIBASE_AUTH_SIGNING_KEYS` | The files of the signing keys, separated by commas, as `config/keys/<file>.json` |
 | `PARIBASE_AUTH_ADMIN_KEYS` | The admin keys, separated by commas |
 | `PARIBASE_AUTH_SMTP_PASSWORD` | The password of the SMTP server of `auth.email` |
-| `PARIBASE_AUTH_GOOGLE_COM_CLIENT_SECRET`, `PARIBASE_AUTH_GITHUB_COM_CLIENT_SECRET` | The client secrets of Google and GitHub, for sign-ins by redirect |
+| `PARIBASE_AUTH_GOOGLE_COM_CLIENT_SECRET`, `PARIBASE_AUTH_GITHUB_COM_CLIENT_SECRET` | The client secrets of Google, for sign-ins by redirect, and GitHub, for every sign-in |
 | `PARIBASE_KEYS_DIR` | The folder of the signing keys, mounted read-only at `/app/config/keys`. Default: the server's `config/keys/`, where `bin/keys.dart` writes them, and which git ignores |
 
 For an OpenID Connect provider `oidc.<name>`, add `PARIBASE_AUTH_OIDC_<NAME>_CLIENT_SECRET:` to `environment` of `server` in `compose.yaml`.
@@ -130,7 +136,7 @@ The server must have the same key in `auth.custom_token_keys`, and `custom_token
 
 ## Notes
 
-* **Secrets**: the image includes `config/`, but not `config/keys/`, so it has no signing key of the Auth API, nor any other secret. `server` mounts the signing keys and takes the other secrets from the environment (see [The Auth API's secrets](#the-auth-apis-secrets)). Keep the `.env` file out of the repository, as `.gitignore` does. Change the database's default password too.
+* **Secrets**: the image includes `config/`, but not `config/keys/`, so it has no signing key of the Auth API, nor any other secret. `server` mounts the signing keys and takes the other secrets from the environment (see [The Auth API's secrets](#the-auth-apis-secrets)). Keep the `.env` file out of the repository, as `.gitignore` does.
 * **Static files**: the files of `web/` are built into the image, so rebuild it (`up --build`) after changing them. In production, browsers cache them for an hour, and then check them with an ETag. At higher traffic, a reverse proxy such as NGINX can serve them instead.
 * **Network**: the server is published on `127.0.0.1` only, and the database not at all. Change `ports` of `server` in `compose.yaml` to `"3000:3000"` to expose the server on every interface.
 * **Hardening**: `server` and `migrate` run with a read-only root filesystem, no Linux capabilities and `no-new-privileges`.

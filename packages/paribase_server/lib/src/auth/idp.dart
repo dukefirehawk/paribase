@@ -43,6 +43,10 @@ extension _IdentityProviders on AuthApi {
       'redirectUri': redirectUri,
       'expiresAt': _now().add(_idpSessionLifetime).millisecondsSinceEpoch,
     });
+    // Now and then, those of sign-ins that were never completed are deleted.
+    if (Random().nextInt(100) == 0) {
+      unawaited(_store.deleteExpiredIdpSessions().catchError((_) {}));
+    }
     return {
       'kind': 'identitytoolkit#CreateAuthUriResponse',
       'authUri': '${await provider.authorizationUrl(request, scopes: scopes)}',
@@ -86,7 +90,7 @@ extension _IdentityProviders on AuthApi {
     }
     var redirectUri = session['redirectUri'] as String;
     var expected = Uri.parse(redirectUri);
-    if (requestUri.origin != expected.origin ||
+    if (_EmailActions._originOf(requestUri) != expected.origin ||
         requestUri.path != expected.path) {
       throw invalidIdpResponse('requestUri is not the continueUri');
     }
@@ -270,7 +274,7 @@ extension _IdentityProviders on AuthApi {
         );
       });
     } catch (_) {
-      await _store.releaseIdentity(identity.providerId, identity.rawId, uid);
+      await _store.unreserveIdentity(identity.providerId, identity.rawId, uid);
       rethrow;
     }
   }

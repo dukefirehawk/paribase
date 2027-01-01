@@ -98,6 +98,9 @@ Before deploying, generate the secrets of the Auth API with `dart bin/keys.dart`
 4. Or run it with Podman Compose, together with a RethinkDB database, which creates the tables before starting the server:
 
     ```bash
+    # Set the database's password, once: every command below needs it
+    (umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
+
     # Build the image, and start the database, the migrations and the server
     podman-compose -f contrib/deployment/compose.yaml up --build -d
 

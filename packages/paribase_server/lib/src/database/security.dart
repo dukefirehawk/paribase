@@ -6,6 +6,7 @@ import 'package:logging/logging.dart';
 
 import '../auth/errors.dart';
 import '../auth/tokens.dart';
+import '../config/plugins/rethinkdb.dart' show ConnectionKeeper;
 import 'errors.dart';
 import 'rules.dart';
 import 'store.dart' show DocumentCheck;
@@ -320,7 +321,10 @@ class DatabaseSecurity {
 /// The rules of the `_rules` table, which every server process follows with
 /// a changefeed, so that a change reaches each of them.
 class RethinkRules implements RulesSource {
-  final Connection connection;
+  final Connection _connection;
+
+  /// The connection given, or the one that replaced it.
+  Connection get connection => ConnectionKeeper.currentOf(_connection);
   final RethinkDb r;
   final String database;
 
@@ -328,10 +332,11 @@ class RethinkRules implements RulesSource {
   final RuleSet defaults;
   final Logger _logger;
 
-  /// Rules that allow nothing, used while stored rules cannot be read.
+  /// Rules that allow nothing, used until the stored rules are read, or found
+  /// not to exist: [defaults] may allow what they do not.
   static final _denyAll = RuleSet.parse('{"rules": {}}');
 
-  RuleSet _current;
+  RuleSet _current = _denyAll;
   final _ready = Completer<void>();
   final _changes = StreamController<void>.broadcast(sync: true);
   Cursor? _feed;
@@ -339,13 +344,12 @@ class RethinkRules implements RulesSource {
   var _closed = false;
 
   RethinkRules(
-    this.connection,
+    this._connection,
     this.r, {
     required this.database,
     required this.defaults,
     Logger? logger,
-  }) : _current = defaults,
-       _logger = logger ?? Logger('paribase.rules') {
+  }) : _logger = logger ?? Logger('paribase.rules') {
     _follow();
   }
 
@@ -408,6 +412,7 @@ class RethinkRules implements RulesSource {
       // No rules were ever saved: the defaults apply until some are.
       _current = defaults;
     } else {
+      // The last rules read go on applying.
       _logger.warning('The rules feed failed: retrying.', error);
     }
     if (!_ready.isCompleted) _ready.complete();
@@ -448,7 +453,10 @@ class RethinkRules implements RulesSource {
 /// process, which follows the table's changefeed, so that a revocation
 /// reaches each of them.
 class RethinkUserStatuses implements UserStatuses {
-  final Connection connection;
+  final Connection _connection;
+
+  /// The connection given, or the one that replaced it.
+  Connection get connection => ConnectionKeeper.currentOf(_connection);
   final RethinkDb r;
   final String database;
   final Logger _logger;
@@ -469,7 +477,7 @@ class RethinkUserStatuses implements UserStatuses {
   var _closed = false;
 
   RethinkUserStatuses(
-    this.connection,
+    this._connection,
     this.r, {
     required this.database,
     Logger? logger,

@@ -16,9 +16,10 @@ The database trusts a token only if one of the server's **signing keys** signed 
 
 ## 1. Generate the keys
 
-The image includes `keys`, which generates them without the Dart SDK. From `packages/paribase_server`, build the image, then run `keys` from it:
+The image includes `keys`, which generates them without the Dart SDK. From `packages/paribase_server`, set the database's password, which every `podman-compose` command needs, build the image, then run `keys` from it:
 
 ```bash
+(umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
 podman-compose -f contrib/deployment/compose.yaml build
 podman run --rm --umask 0077 -v ./config/keys:/app/config/keys:z localhost/paribase:latest /app/bin/keys
 ```
@@ -36,7 +37,7 @@ It writes a new signing key, a private JSON Web Key, to `config/keys/<id>.json` 
 
 ## 2. Configure the server
 
-In `packages/paribase_server/contrib/deployment/.env` (ignored by git):
+Add to `packages/paribase_server/contrib/deployment/.env` (ignored by git), which has the database's password already:
 
 ```bash
 # The database: only signed-in users, until rules are set
@@ -56,9 +57,6 @@ PARIBASE__AUTH__ALLOWED_ORIGINS=[]
 # The secrets, which only the server gets
 PARIBASE_AUTH_SIGNING_KEYS=config/keys/<id>.json
 PARIBASE_AUTH_ADMIN_KEYS=<admin key>
-
-# The database's password
-PARIBASE__RETHINKDB__PASSWORD=<a strong password>
 ```
 
 - **`DEFAULT_RULES`:** `authenticated`, the default, lets any signed-in user read and write everything, until you [write rules](#4-write-rules). `public` lets everyone, for development only.

@@ -13,6 +13,17 @@
 * **Security:** A `PATCH` of many paths no longer holds up the server: the time it took grew with the square of their number, 27 seconds for 20,000 paths, even for a request the rules refused.
 * **Security:** An email change requested before the user's password was changed or their tokens revoked can no longer be completed, so whoever was locked out of an account cannot take it back with an old link.
 * **Security:** Signing in by email link to an account whose email was never verified removes its password, identity providers and sessions, as whoever made it may not have the email. They could still sign in to it.
+* **Security:** Resetting the password of an account whose email was never verified also unlinks its identity providers, for the same reason. A user who never verified their email links them again.
+* **Security:** The compose file of `contrib/deployment` has no default password for RethinkDB: set `PARIBASE__RETHINKDB__PASSWORD`, or `podman-compose` stops with an error. A database made with the former default, `App1970#`, keeps it until it is changed in RethinkDB. There is no default SMTP password either.
+* **Security:** The compose file no longer publishes RethinkDB's web UI, which asks for no password, on `localhost:8080`.
+* **Deployment:** The compose file passes on `PARIBASE_AUTH_SMTP_PASSWORD` and the client secrets of Google and GitHub, as its README says. They were ignored.
+* **Security:** GitHub access tokens issued to another app are refused: that app could use them to sign in as its users. Checking them needs GitHub's `client_secret`, so `signInWithCredential` with GitHub fails without it. Set `PARIBASE_AUTH_GITHUB_COM_CLIENT_SECRET`.
+* **Security:** With `trust_x_forwarded_for`, the client's IP is the one that the proxy added to `X-Forwarded-For`, where it was the first, which a client can forge to get past the limits by IP. Behind more than one proxy, set the new `auth.rate_limits.trusted_proxies` to their number, or all clients share the limits of one.
+* **Security:** A key that an OpenID provider withdrew is refused after an hour, where it was accepted until the server was restarted.
+* **Security:** When the stored rules cannot be read as the server starts, nothing is allowed until they can, where `default_rules` applied.
+* **Database:** A server-sent events stream whose client stops reading is ended once more than 1 MB waits for it, where its events were kept in memory without bound, or within seconds once its token or the rules no longer allow it.
+* **Auth:** A `continueUrl`, `continueUri` or `requestUri` of an app's own scheme (`myapp://…`) is refused as any other that is not allowed, where it was a `500`.
+* **Auth:** Linking an identity provider twice at once no longer unlinks it, and redirect sign-ins that were never completed are deleted from the database.
 * **Auth:** Creating a user whose uid and email are those of an existing one, as by an import run twice, no longer makes the existing user unable to sign in with their email.
 * **Database:** The server reconnects to RethinkDB when the connection is lost, as when the database restarts. Every request failed until the server was restarted.
 * **Database:** The request of a stream is closed when the stream ends, over server-sent events and over a WebSocket. `angel3_framework` 10.5 and later leave this to the handler, so each stream would have kept its request in memory.

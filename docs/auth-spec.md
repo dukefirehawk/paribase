@@ -346,7 +346,7 @@ The body is `{identifier, continueUri}`. The response is `{kind, registered: fal
 | Endpoint | Body | Effect | Response |
 |---|---|---|---|
 | `accounts:resetPassword` | `{oobCode}` | Checks a code of any type, without using it, as the SDKs' `checkActionCode` and `verifyPasswordResetCode` do | `{kind, email, requestType, newEmail?}` |
-| `accounts:resetPassword` | `{oobCode, newPassword}` | Sets the password, uses the code, verifies the email, sets `validSince` and revokes the refresh tokens | `{kind, email, requestType: "PASSWORD_RESET"}` |
+| `accounts:resetPassword` | `{oobCode, newPassword}` | Sets the password, uses the code, verifies the email, sets `validSince` and revokes the refresh tokens. An account whose email was never verified also loses its identity providers, as whoever made it may not have the email; its user links them again. | `{kind, email, requestType: "PASSWORD_RESET"}` |
 | `accounts:update` | `{oobCode}` | Verifies the email, or changes it (which sets `validSince` and revokes the refresh tokens), and uses the code | `{kind, localId, email, emailVerified: true}` |
 | `accounts:signInWithEmailLink` | `{email, oobCode}` | Signs in, creating the account if there is none, with `emailVerified: true`. The email must be the one the link was sent to. An account whose email was never verified loses its password, identity providers and sessions, as whoever made it may not have the email. | `{kind, localId, email, isNewUser, …tokens}`, with the tokens always, as the SDKs do not send `returnSecureToken` |
 
@@ -429,13 +429,13 @@ Users can sign in with the identity providers of `auth.providers`:
 
 A provider is enabled by being configured: `auth.sign_in_methods` does not list them.
 
-**ID tokens** of OpenID providers are checked against the provider's keys, which are read from its discovery document and kept for an hour. An unknown `kid` reads them again, at most once a minute.
+**ID tokens** of OpenID providers are checked against the provider's keys, which are read from its discovery document and kept for an hour, after which a key that the provider withdrew is no longer accepted. An unknown `kid` reads them again, at most once a minute.
 - **Algorithms:** RS256 or ES256.
 - **Issuer and audience:** the `iss` must be the issuer, and the `aud` one of the `client_id` and `client_ids` of the provider. Those of the Android and iOS apps of Google are accepted too.
 - **Times:** the token must not have expired, nor have been issued in the future.
 - **Nonce:** when a nonce is given, it must match the token's (`MISSING_OR_INVALID_NONCE`).
 
-**GitHub's** user is read from `/user`. Its email is its primary email, if GitHub has verified it, from `/user/emails`, which needs the `user:email` scope.
+**GitHub's** access tokens do not name the app they were issued to, so the server asks GitHub, with the provider's client secret, and refuses those of other apps. Without a client secret, they are all refused. The user is read from `/user`. Its email is its primary email, if GitHub has verified it, from `/user/emails`, which needs the `user:email` scope.
 
 #### Signing in with a credential
 
@@ -454,7 +454,7 @@ The server can run the redirect itself, for clients without the provider's SDK, 
 
 1. `accounts:createAuthUri` with `{providerId, continueUri, oauthScope?}` returns `{kind, authUri, providerId, sessionId}`.
    - `continueUri` is where the provider sends the user back, so it must be registered with the provider, and be of an allowed origin (`UNAUTHORIZED_DOMAIN` otherwise).
-   - The session is kept for 10 minutes, in `_auth_idp_sessions`.
+   - The session can be used for 10 minutes. It is kept in `_auth_idp_sessions`, from which expired ones are deleted now and then.
 2. The client sends the user to `authUri`.
 3. The provider sends the user back to `continueUri?code=…&state=…`.
 4. `accounts:signInWithIdp` with `{requestUri: <that URL>, sessionId, returnSecureToken: true}`. The server checks the state and the `requestUri`, uses the session once, and exchanges the code, with the client secret and the PKCE verifier.
@@ -525,8 +525,12 @@ auth:
     failed_sign_ins_per_email_per_hour: 10
     send_oob_code_per_email_per_hour: 5
     send_oob_code_per_ip_per_hour: 20
-    # Behind a proxy, the client's IP is the first of X-Forwarded-For.
+    # Behind a proxy, take the client's IP from X-Forwarded-For.
     trust_x_forwarded_for: false
+    # How many proxies are in front of the server. Each adds the IP it was
+    # called from to the end of X-Forwarded-For, so the client's is this many
+    # from the end: what is before it can be forged.
+    trusted_proxies: 1
   # Refuse requests that did not come over HTTPS. Default: true in production.
   require_https: true
 ```

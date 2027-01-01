@@ -223,14 +223,11 @@ class _StreamSocket {
 
   void _reconnect() {
     if (_disposed || _streams.isEmpty) return;
-    var delay = Duration(
-      milliseconds: min(
-        1000 * pow(2, _failures++).toInt(),
-        _database.maxReconnectDelay.inMilliseconds,
-      ),
-    );
     _retry?.cancel();
-    _retry = Timer(delay, _connect);
+    _retry = Timer(
+      reconnectDelay(_failures++, _database.maxReconnectDelay),
+      _connect,
+    );
   }
 
   void _close() {

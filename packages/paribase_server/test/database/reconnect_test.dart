@@ -58,18 +58,22 @@ void main() async {
   group('ConnectionKeeper', () {
     var r = RethinkDb();
     late Proxy proxy;
-    late Connection connection;
     late ConnectionKeeper keeper;
+    // The one first opened, as the stores keep it.
+    late Connection opened;
 
-    Future<Object?> query() async => r.expr(1).add(1).run(connection);
+    Future<Object?> query() async =>
+        r.expr(1).add(1).run(ConnectionKeeper.currentOf(opened));
 
     setUp(() async {
       proxy = Proxy(host);
       await proxy.start();
-      connection = await r.connect(host: '127.0.0.1', port: proxy.port);
+      Future<Connection> connect() =>
+          r.connect(host: '127.0.0.1', port: proxy.port);
+      opened = await connect();
       keeper = ConnectionKeeper(
-        connection,
-        timeout: const Duration(seconds: 5),
+        opened,
+        connect: connect,
         logger: Logger.detached('test'),
       );
     });
@@ -110,7 +114,8 @@ void main() async {
     test('leaves a closed one closed', () async {
       keeper.close();
       await Future<void>.delayed(const Duration(milliseconds: 1500));
-      expect(connection.isClosed, isTrue);
+      expect(keeper.connection.isClosed, isTrue);
+      expect(keeper.connection, same(opened));
     });
   }, skip: reachable ? false : 'RethinkDB is not reachable');
 }

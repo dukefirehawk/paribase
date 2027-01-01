@@ -21,6 +21,9 @@ import 'values.dart' as values show shallow;
 /// Returned by [DatabaseApi._handle] for a stream, which is already sent.
 const _streamed = Object();
 
+/// How long a stream that ends waits for its client to read what was sent.
+const _endTimeout = Duration(seconds: 5);
+
 final _callbackName = RegExp(
   r'^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$',
 );
@@ -355,18 +358,42 @@ class DatabaseApi {
 
     socket.listen((_) {}, onDone: close, onError: (Object _) => close());
 
+    // A client that stopped reading is cut off: what is being written to it
+    // would never complete.
+    var cutOff = false;
+    void cut() {
+      cutOff = true;
+      close();
+      socket.destroy();
+    }
+
     // Writes one at a time, as a socket cannot be written to while it is
     // flushed.
     Future<void> writing = Future.value();
     var lastWrite = DateTime.now();
+    // The events not sent yet, and the size of those that wait for the one
+    // being written. A client that reads too slowly is cut off, as over a
+    // WebSocket, rather than its events kept in memory without bound.
+    var unsent = 0, waiting = 0;
     void send(String event, Object? data) {
+      if (closed) return;
       lastWrite = DateTime.now();
       var text = 'event: $event\ndata: ${jsonEncode(data)}\n\n';
+      var waits = unsent++ > 0;
+      if (waits) {
+        waiting += text.length;
+        if (waiting > sockets.maxQueuedBytes) {
+          _logger.info('A stream was cut off: its client reads too slowly.');
+          return cut();
+        }
+      }
       writing = writing
-          .then((_) async {
+          .then<void>((_) async {
+            if (waits) waiting -= text.length;
             if (closed) return;
             socket.write(text);
             await socket.flush();
+            unsent--;
           })
           .catchError((Object _) => close());
     }
@@ -389,8 +416,11 @@ class DatabaseApi {
       if (closed || ending) return;
       ending = true;
       send(event, data);
-      // Closed once the event is written, which close would drop.
-      writing = writing.whenComplete(close);
+      // Closed once the event is written, which close would drop, or at once
+      // if the client does not read it: it must get nothing more.
+      writing = writing
+          .timeout(_endTimeout, onTimeout: cut)
+          .whenComplete(close);
     }
 
     var rulesChanged = security.rules.changes.listen((_) async {
@@ -436,8 +466,10 @@ class DatabaseApi {
       expiry?.cancel();
       await rulesChanged.cancel();
       await userChanged?.cancel();
+      // The last event, as `cancel`, which close would drop.
+      if (ending && !cutOff) await writing;
       close();
-      await writing;
+      if (!cutOff) await writing.timeout(_endTimeout, onTimeout: cut);
       socket.destroy();
       // The framework leaves the request of a detached response open, as it
       // cannot tell when the stream ends.

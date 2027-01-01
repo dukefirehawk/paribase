@@ -1,5 +1,9 @@
 # Runs the PariBase server and its RethinkDB database in containers with
-# Podman. From packages/paribase_server:
+# Podman. Set the database's password first, in a `.env` file in this folder:
+#
+#   PARIBASE__RETHINKDB__PASSWORD=<a strong password>
+#
+# Then, from packages/paribase_server:
 #
 #   podman-compose -f contrib/deployment/compose.yaml up --build -d
 #
@@ -8,14 +12,14 @@ name: paribase
 
 # The connection to RethinkDB, of `rethinkdb` in `config/`, for `migrate` and
 # `server`: the `rethinkdb` service unless PARIBASE__RETHINKDB__HOST names
-# another. The others are passed on only when they are set.
+# another. The password has no default: without it, podman-compose stops with
+# an error.
 x-database-env: &database-env
   PARIBASE__RETHINKDB__HOST: ${PARIBASE__RETHINKDB__HOST:-rethinkdb}
   PARIBASE__RETHINKDB__PORT: ${PARIBASE__RETHINKDB__PORT:-28015}
   PARIBASE__RETHINKDB__DATABASE_NAME: ${PARIBASE__RETHINKDB__DATABASE_NAME:-appdb}
   PARIBASE__RETHINKDB__USERNAME: ${PARIBASE__RETHINKDB__USERNAME:-admin}
-  PARIBASE__RETHINKDB__PASSWORD: ${PARIBASE__RETHINKDB__PASSWORD:-App1970#}
-
+  PARIBASE__RETHINKDB__PASSWORD: ${PARIBASE__RETHINKDB__PASSWORD:?set it in contrib/deployment/.env, see README.md}
 
 # Overrides of the values of `config/`, passed on from the environment or the
 # `.env` file only when they are set there: `PARIBASE__<key>__<key>…`, with two
@@ -39,7 +43,7 @@ x-config-env: &config-env
   PARIBASE__AUTH__EMAIL__SMTP__HOST: ${PARIBASE__AUTH__EMAIL__SMTP__HOST:-localhost}
   PARIBASE__AUTH__EMAIL__SMTP__PORT: ${PARIBASE__AUTH__EMAIL__SMTP__PORT:-587}
   PARIBASE__AUTH__EMAIL__SMTP__USERNAME: ${PARIBASE__AUTH__EMAIL__SMTP__USERNAME:-localhost}
-  PARIBASE__AUTH__EMAIL__SMTP__PASSWORD: ${PARIBASE__AUTH__EMAIL__SMTP__PASSWORD:-App1970#}
+  PARIBASE__AUTH__EMAIL__SMTP__PASSWORD: ${PARIBASE__AUTH__EMAIL__SMTP__PASSWORD:-}
   PARIBASE__AUTH__EMAIL__SMTP__ALLOW_INSECURE: ${PARIBASE__AUTH__EMAIL__SMTP__ALLOW_INSECURE:-false}
   PARIBASE__AUTH__EMAIL__SMTP__SSL: ${PARIBASE__AUTH__EMAIL__SMTP__SSL:-false}
 
@@ -53,7 +57,7 @@ services:
       - --bind
       - all
       - --initial-password
-      - ${PARIBASE__RETHINKDB__PASSWORD:-App1970#}
+      - ${PARIBASE__RETHINKDB__PASSWORD:?set it in contrib/deployment/.env, see README.md}
     volumes:
       - rethinkdb-data:/data
     # RethinkDB's web UI answers once the server is up.
@@ -62,9 +66,10 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
-    # To open the web UI at http://localhost:8080, publish it:
-    ports:
-      - "127.0.0.1:8080:8080"
+    # The web UI asks for no password, and can change everything. To open it at
+    # http://localhost:8080, in development only, publish it:
+    # ports:
+    #   - "127.0.0.1:8080:8080"
     restart: unless-stopped
 
   # Creates the database and the tables with `bin/migrate up`, then exits. It
@@ -106,9 +111,13 @@ services:
       # `.env` file only when they are set there: set but empty, one would
       # override `config/` with nothing. Comma-separated lists of the files
       # of signing keys, as `config/keys/<file>.json` (see `volumes`), and of
-      # admin keys.
+      # admin keys, then the passwords of the SMTP server and of the identity
+      # providers.
       PARIBASE_AUTH_SIGNING_KEYS:
       PARIBASE_AUTH_ADMIN_KEYS:
+      PARIBASE_AUTH_SMTP_PASSWORD:
+      PARIBASE_AUTH_GOOGLE_COM_CLIENT_SECRET:
+      PARIBASE_AUTH_GITHUB_COM_CLIENT_SECRET:
     volumes:
       # The signing keys, which the image leaves out: those of `bin/keys.dart`,
       # in the server's `config/keys/` (ignored by git), or of another folder.

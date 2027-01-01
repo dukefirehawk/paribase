@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 
+import '../config/plugins/rethinkdb.dart' show ConnectionKeeper;
 import 'errors.dart';
 import 'rules.dart' show DocumentWrite;
 import 'values.dart';
@@ -90,7 +91,10 @@ abstract class DatabaseStore {
 /// Stores the tree in RethinkDB: each child of the root is a table, and each
 /// child of a table a document `{"id": <key>, "value": <value>}`.
 class RethinkStore implements DatabaseStore {
-  final Connection connection;
+  final Connection _connection;
+
+  /// The connection given, or the one that replaced it.
+  Connection get connection => ConnectionKeeper.currentOf(_connection);
   final RethinkDb r;
 
   /// The database of [connection], whose tables [watch] follows.
@@ -105,7 +109,7 @@ class RethinkStore implements DatabaseStore {
   final int maxAttempts;
 
   RethinkStore(
-    this.connection,
+    this._connection,
     this.r, {
     required this.database,
     this.autoCreateTables = false,

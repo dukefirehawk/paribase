@@ -129,18 +129,21 @@ extension _EmailActions on AuthApi {
   }
 
   bool _isAllowedUrl(String url) {
-    var uri = Uri.tryParse(url);
-    if (uri == null || !uri.hasScheme || !uri.hasAuthority) return false;
-    var origin = uri.origin;
-    String? originOf(String url) {
-      var uri = Uri.tryParse(url);
-      return uri != null && uri.hasAuthority ? uri.origin : null;
-    }
-
+    var origin = _originOf(Uri.tryParse(url));
+    if (origin == null) return false;
     return config.allowedOrigins.contains(origin) ||
-        originOf(config.issuer) == origin ||
-        originOf(_actionUrl) == origin;
+        _originOf(Uri.tryParse(config.issuer)) == origin ||
+        _originOf(Uri.tryParse(_actionUrl)) == origin;
   }
+
+  /// The origin of [uri], or `null` if it has none, as one of an app's own
+  /// scheme (`myapp://…`), of which `Uri.origin` throws.
+  static String? _originOf(Uri? uri) =>
+      uri != null &&
+          (uri.isScheme('http') || uri.isScheme('https')) &&
+          uri.host.isNotEmpty
+      ? uri.origin
+      : null;
 
   /// How long codes are valid, and the page their links lead to, also
   /// without email settings, for the links of admin requests.
@@ -302,6 +305,16 @@ extension _EmailActions on AuthApi {
     }
   }
 
+  /// Frees [identities], which were unlinked from the user [uid].
+  Future<void> _releaseIdentities(
+    String uid,
+    List<ProviderIdentity> identities,
+  ) async {
+    for (var identity in identities) {
+      await _store.releaseIdentity(identity.providerId, identity.rawId, uid);
+    }
+  }
+
   Future<Map<String, Object?>> _resetPassword(Map<String, Object?> body) async {
     var newPassword = body['newPassword'];
     if (newPassword == null) {
@@ -326,17 +339,24 @@ extension _EmailActions on AuthApi {
     );
     await _take(body['oobCode']);
     var now = _now();
-    await _store.updateUser(
-      user!.uid,
-      (u) => u.copyWith(
+    // Whoever made an account of an email that was never verified may not be
+    // its owner, who resets the password now: the identity providers they
+    // linked stop working, as their password and sessions do.
+    var unlinked = const <ProviderIdentity>[];
+    await _store.updateUser(user!.uid, (u) {
+      unlinked = u.emailVerified ? const [] : u.identities;
+      return u.copyWith(
         passwordHash: hash,
         passwordUpdatedAt: now.millisecondsSinceEpoch,
         // Following the link shows that the user has the email.
         emailVerified: u.email == code.email ? true : u.emailVerified,
+        identities: u.emailVerified ? null : const [],
+        provider: u.emailVerified ? null : 'password',
         validSince: epochSeconds(now),
-      ),
-    );
+      );
+    });
     await _store.deleteRefreshTokens(user.uid);
+    await _releaseIdentities(user.uid, unlinked);
     return {
       'kind': 'identitytoolkit#ResetPasswordResponse',
       'email': code.email,
@@ -462,13 +482,7 @@ extension _EmailActions on AuthApi {
     });
     if (takenOver) {
       await _store.deleteRefreshTokens(user.uid);
-      for (var identity in unlinked) {
-        await _store.releaseIdentity(
-          identity.providerId,
-          identity.rawId,
-          user.uid,
-        );
-      }
+      await _releaseIdentities(user.uid, unlinked);
     }
     return {
       'kind': 'identitytoolkit#EmailLinkSigninResponse',

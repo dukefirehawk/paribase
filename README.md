@@ -42,6 +42,9 @@ This repository is a [Dart pub workspace](https://dart.dev/tools/pub/workspaces)
 With [Podman](https://podman.io/) and [`podman-compose`](https://github.com/containers/podman-compose), from `packages/paribase_server`:
 
 ```bash
+# The database's password, which every podman-compose command needs
+(umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
+
 PARIBASE__DATABASE__TABLES='[users]' PARIBASE__DATABASE__DEFAULT_RULES=public \
   podman-compose -f contrib/deployment/compose.yaml up --build -d
 ```

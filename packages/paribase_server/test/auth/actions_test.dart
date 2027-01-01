@@ -229,6 +229,51 @@ void main() async {
         );
       });
 
+      for (var verified in [false, true]) {
+        test(
+          verified
+              ? 'keeps the providers of a verified account'
+              : 'unlinks the providers of an account never verified',
+          () async {
+            var uid = (await signUp('dave@example.com'))['localId'] as String;
+            await store.reserveIdentity('github.com', '43', uid);
+            await store.updateUser(
+              uid,
+              (u) => u.copyWith(
+                emailVerified: verified,
+                identities: [
+                  const ProviderIdentity(providerId: 'github.com', rawId: '43'),
+                ],
+              ),
+            );
+            clock = clock.add(const Duration(seconds: 2));
+            var link = await send({
+              'requestType': 'PASSWORD_RESET',
+              'email': 'dave@example.com',
+            });
+            await call('resetPassword', {
+              'oobCode': link.queryParameters['oobCode'],
+              'newPassword': 'secret2',
+            });
+
+            var user = (await store.user(uid))!;
+            expect(user.emailVerified, isTrue);
+            expect(user.identities, hasLength(verified ? 1 : 0));
+            var linked = await store.userByIdentity('github.com', '43');
+            expect(linked?.uid, verified ? uid : null);
+            // An unlinked identity is free for another user.
+            var reserved = store.reserveIdentity('github.com', '43', 'another');
+            await (verified
+                ? expectLater(reserved, throwsA(isA<AuthException>()))
+                : reserved);
+            await call('signInWithPassword', {
+              'email': 'dave@example.com',
+              'password': 'secret2',
+            });
+          },
+        );
+      }
+
       test('to an email without an account answers the same', () async {
         var response = await call('sendOobCode', {
           'requestType': 'PASSWORD_RESET',

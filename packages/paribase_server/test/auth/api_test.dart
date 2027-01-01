@@ -356,6 +356,37 @@ void main() async {
         await limited.testClient.close();
       });
 
+      test('is limited by the IP that the proxies tell', () async {
+        Future<int> signUp(Client client, String forwarded) async =>
+            (await client.testClient.post(
+              Uri.parse(
+                '/identitytoolkit.googleapis.com/v1/accounts:signUp'
+                '?key=$apiKey',
+              ),
+              headers: {'x-forwarded-for': forwarded},
+              body: '{}',
+            )).statusCode;
+
+        for (var (proxies, behind) in [(1, ''), (2, ', 10.0.0.1')]) {
+          await r.db(testDatabase).table('_auth_rate_limits').delete().run(db);
+          var limited = await clientOf(
+            testConfig(
+              rateLimits: RateLimits(
+                signUpPerIpPerHour: 1,
+                trustForwardedFor: true,
+                trustedProxies: proxies,
+              ),
+            ),
+            of: store,
+          );
+          expect(await signUp(limited, '1.1.1.1$behind'), 200);
+          // What the client sends itself comes first, and does not count.
+          expect(await signUp(limited, '9.9.9.9, 1.1.1.1$behind'), 400);
+          expect(await signUp(limited, '2.2.2.2$behind'), 200);
+          await limited.testClient.close();
+        }
+      });
+
       test('is limited by IP', () async {
         var limited = await clientOf(
           testConfig(rateLimits: const RateLimits(signUpPerIpPerHour: 2)),

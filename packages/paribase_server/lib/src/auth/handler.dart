@@ -777,9 +777,14 @@ class AuthApi {
 
   String _ip(RequestContext req) {
     if (config.rateLimits.trustForwardedFor) {
-      var forwarded = req.headers?.value('x-forwarded-for');
-      if (forwarded != null && forwarded.isNotEmpty) {
-        return forwarded.split(',').first.trim();
+      // The header can come more than once: together, they are one list.
+      var ips = [
+        for (var header in req.headers?['x-forwarded-for'] ?? const <String>[])
+          for (var ip in header.split(','))
+            if (ip.trim().isNotEmpty) ip.trim(),
+      ];
+      if (ips.isNotEmpty) {
+        return ips[max(0, ips.length - config.rateLimits.trustedProxies)];
       }
     }
     return req.ip;

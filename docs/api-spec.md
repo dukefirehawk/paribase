@@ -252,7 +252,7 @@ event: keep-alive
 data: null
 ```
 
-The response is `200` with `Content-Type: text/event-stream` and `Cache-Control: no-cache`, and stays open until the client closes it.
+The response is `200` with `Content-Type: text/event-stream` and `Cache-Control: no-cache`, and stays open until the client closes it. A client that reads so slowly that more than 1 MB of events waits to be sent to it is disconnected.
 
 | Event | Data | Sent |
 |---|---|---|

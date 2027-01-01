@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 
+import '../config/plugins/rethinkdb.dart' show ConnectionKeeper;
 import 'errors.dart';
 import 'users.dart';
 
@@ -95,7 +96,10 @@ class StoredRefreshToken {
 /// The users of the Auth API, in RethinkDB tables whose names start with
 /// `_auth_`, which the database API does not serve.
 class AuthStore {
-  final Connection connection;
+  final Connection _connection;
+
+  /// The connection given, or the one that replaced it.
+  Connection get connection => ConnectionKeeper.currentOf(_connection);
   final RethinkDb r;
   final String database;
 
@@ -104,7 +108,7 @@ class AuthStore {
   final int maxAttempts;
 
   AuthStore(
-    this.connection,
+    this._connection,
     this.r, {
     required this.database,
     this.maxAttempts = 20,
@@ -333,6 +337,17 @@ class AuthStore {
         .run(connection);
   }
 
+  /// Undoes [reserveIdentity] when the write that needed it failed, unless
+  /// [uid] has the identity, as another request linked it meanwhile.
+  Future<void> unreserveIdentity(
+    String providerId,
+    String rawId,
+    String uid,
+  ) async {
+    if ((await user(uid))?.identityOf(providerId)?.rawId == rawId) return;
+    await releaseIdentity(providerId, rawId, uid);
+  }
+
   /// Keeps what a redirect sign-in needs until it returns, by the hash of
   /// its session id.
   Future<void> saveIdpSession(String hash, Map<String, Object?> session) async {
@@ -351,6 +366,18 @@ class AuthStore {
     return Map<String, Object?>.from(
       (changes.first as Map)['old_val'] as Map? ?? const {},
     );
+  }
+
+  /// Deletes the sessions that have expired.
+  Future<void> deleteExpiredIdpSessions({DateTime? now}) =>
+      _deleteExpired('idp_sessions', now);
+
+  Future<void> _deleteExpired(String table, DateTime? now) async {
+    var time = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    await _table(table)
+        .filter((row) => row('expiresAt').lt(time))
+        .delete()
+        .run(connection);
   }
 
   /// Deletes [user], its email, its identities and its refresh tokens.
@@ -419,13 +446,8 @@ class AuthStore {
   }
 
   /// Deletes the codes that have expired.
-  Future<void> deleteExpiredOobCodes({DateTime? now}) async {
-    var time = (now ?? DateTime.now()).millisecondsSinceEpoch;
-    await _table('oob_codes')
-        .filter((row) => row('expiresAt').lt(time))
-        .delete()
-        .run(connection);
-  }
+  Future<void> deleteExpiredOobCodes({DateTime? now}) =>
+      _deleteExpired('oob_codes', now);
 
   var _hits = 0;
 

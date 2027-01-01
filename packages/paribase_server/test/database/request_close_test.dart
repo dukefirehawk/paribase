@@ -52,6 +52,53 @@ void main() {
     await requestClosed.future.timeout(const Duration(seconds: 5));
   });
 
+  group('a client that stops reading', () {
+    late HttpClient client;
+    late StreamSubscription<List<int>> reading;
+
+    /// Opens a stream that the client reads the start of, and no more.
+    Future<void> stall() async {
+      client = HttpClient();
+      var request = await client.getUrl(base.resolve('/big.json'));
+      request.headers.set('accept', 'text/event-stream');
+      var response = await request.close();
+      var started = Completer<void>();
+      reading = response.listen((_) {
+        if (!started.isCompleted) started.complete();
+      }, onError: (Object _) {});
+      await started.future;
+      reading.pause();
+    }
+
+    Future<void> write(String value) => api.store!.write([
+      PathWrite(['big', 'v'], value),
+    ]);
+
+    tearDown(() async {
+      await reading.cancel();
+      client.close(force: true);
+    });
+
+    test('is cut off once too much waits for it', () async {
+      await stall();
+      for (var i = 0; i < 60 && !requestClosed.isCompleted; i++) {
+        await write('$i${'x' * 500000}');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await requestClosed.future.timeout(const Duration(seconds: 3));
+    });
+
+    test('is cut off when the rules stop allowing its stream', () async {
+      await stall();
+      // More than the socket takes, so that it is being written.
+      await write('x' * 30000000);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(requestClosed.isCompleted, isFalse);
+      await api.security.rules.save(RuleSet.parse('{"rules": {}}'));
+      await requestClosed.future.timeout(const Duration(seconds: 10));
+    });
+  });
+
   test('a WebSocket of streams closes its request', () async {
     var socket = await WebSocket.connect(
       'ws://${base.authority}$streamsPath',

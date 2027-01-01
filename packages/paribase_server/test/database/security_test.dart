@@ -634,6 +634,22 @@ void main() async {
       expect(condition(), isTrue);
     }
 
+    test('rules that cannot be read allow nothing', () async {
+      var broken = await r.connect(
+        host: Platform.environment['RETHINKDB_HOST'] ?? 'localhost',
+      );
+      broken.close();
+      var rules = RethinkRules(
+        broken,
+        r,
+        database: database,
+        defaults: RuleSet.public,
+      );
+      await rules.ready;
+      expect(rules.current.checkRead(['users'], null), Decision.deny);
+      await rules.close();
+    });
+
     test('rules saved by one server process reach the others', () async {
       var one = RethinkRules(
         db,
