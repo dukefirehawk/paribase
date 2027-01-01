@@ -139,46 +139,60 @@ class StreamSockets {
 
 /// What waits to be sent to a client, so that one that reads too slowly can
 /// be told apart: the socket stops taking messages, which pauses [_messages].
+///
+/// The socket pauses only once it was given a message, in a later turn of the
+/// event loop. So it is given little at a time, and the rest waits in
+/// [_queue], where the [Backlog] counts it.
 class _Outbox {
   final WebSocket _webSocket;
   final Backlog _backlog;
   final _messages = StreamController<String>();
   final _queue = Queue<String>();
+  Timer? _settling;
   var _closed = false;
   late final Future<void> _sent;
 
+  /// How much the socket is given at once, or one message that is larger.
+  static const _batch = 64 * 1024;
+
   _Outbox(this._webSocket, this._backlog) {
     _messages
-      ..onListen = _drain
-      ..onResume = _resumed;
+      ..onListen = _settle
+      ..onResume = _settle;
     _sent = _webSocket.addStream(_messages.stream).catchError((Object _) {});
   }
 
   void send(Map<String, Object?> message) {
     if (_closed) return;
     var text = jsonEncode(message);
-    if (_messages.isPaused || _queue.isNotEmpty) {
+    if (_messages.isPaused || _settling != null || _queue.isNotEmpty) {
       _queue.add(text);
       _backlog.add(text.length);
       return;
     }
-    _backlog.sending = text.length;
+    _give(text);
+  }
+
+  void _give(String text) {
+    _backlog.sending += text.length;
     _messages.add(text);
+    _settle();
   }
 
-  /// The client took what it was sent.
-  void _resumed() {
+  /// Goes on in the next turn of the event loop, if the socket is not paused
+  /// then: it took what it was given.
+  void _settle() => _settling ??= Timer(Duration.zero, _settled);
+
+  void _settled() {
+    _settling = null;
+    if (_closed || _messages.isPaused) return;
     _backlog.sending = 0;
-    _drain();
-  }
-
-  void _drain() {
-    while (_queue.isNotEmpty && !_messages.isPaused) {
+    while (_queue.isNotEmpty &&
+        (_backlog.sending == 0 ||
+            _backlog.sending + _queue.first.length <= _batch)) {
       var text = _queue.removeFirst();
-      _backlog
-        ..remove(text.length)
-        ..sending += text.length;
-      _messages.add(text);
+      _backlog.remove(text.length);
+      _give(text);
     }
     _backlog.progress();
   }
@@ -188,8 +202,10 @@ class _Outbox {
     if (_closed) return;
     _closed = true;
     _backlog.end();
-    _drain();
-    _queue.clear();
+    _settling?.cancel();
+    _queue
+      ..forEach(_messages.add)
+      ..clear();
     await _messages.close();
     await _sent.timeout(const Duration(seconds: 5), onTimeout: () {});
     await _webSocket
@@ -201,6 +217,7 @@ class _Outbox {
   void abandon() {
     _closed = true;
     _backlog.end();
+    _settling?.cancel();
     _queue.clear();
   }
 }
@@ -241,7 +258,9 @@ class _Session {
   int get now => DateTime.now().millisecondsSinceEpoch;
 
   Future<void> run() async {
-    _rulesChanges = security.rules.changes.listen((_) => _checkAll());
+    _rulesChanges = security.rules.changes.listen(
+      (_) => _checkAll().catchError(_failed),
+    );
     try {
       await for (var message in webSocket) {
         if (_closed) break;
@@ -250,11 +269,18 @@ class _Session {
     } on WebSocketException {
       await close(WebSocketStatus.protocolError, 'Invalid frame.');
     } catch (e, st) {
-      server.logger.warning('Stream socket failed', e, st);
-      await close(WebSocketStatus.internalServerError, 'Internal error.');
+      await _failed(e, st);
     } finally {
       await _stop();
     }
+  }
+
+  /// Closes the connection after an error, as of a check that the database
+  /// failed: the client connects again, and is checked then.
+  Future<void> _failed(Object e, StackTrace st) async {
+    if (_closed) return;
+    server.logger.warning('Stream socket failed', e, st);
+    await close(WebSocketStatus.internalServerError, 'Internal error.');
   }
 
   Future<void> close(int code, String reason) async {
@@ -373,11 +399,13 @@ class _Session {
     });
     _userChanges = security.users?.changes
         .where((changed) => changed == uid || changed == UserStatuses.everyone)
-        .listen((_) async {
-          if (!await security.isValid(requester)) {
-            _revoke('The credential was revoked.');
-          }
-        });
+        .listen((_) => _checkUser().catchError(_failed));
+  }
+
+  Future<void> _checkUser() async {
+    if (!await security.isValid(requester)) {
+      _revoke('The credential was revoked.');
+    }
   }
 
   /// Pauses the subscriptions until a new token comes.
@@ -494,7 +522,9 @@ class _Subscription {
         .watch(keys)
         .listen(
           (event) {
-            _sending = _sending.then((_) => _deliver(event, generation));
+            _sending = _sending
+                .then((_) => _deliver(event, generation))
+                .catchError(session._failed);
           },
           onError: (Object e, StackTrace st) {
             session.server.logger.warning(

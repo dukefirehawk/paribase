@@ -167,7 +167,7 @@ Each user has `validSince`, in seconds since the epoch. Changing the password or
 - ID tokens whose `iat` is before `validSince`, or with fewer `revocations` than the user, are rejected wherever PariBase verifies them (`INVALID_ID_TOKEN` here, `401` in the database API);
 - a request that checked its token, code or password before the revocation, and writes after it, changes nothing.
 
-A `validSince` that an admin sets to a time in the past (more than 5 seconds ago) leaves `revocations` as it is, so that the tokens issued after that time go on working.
+A `validSince` that an admin sets to a time in the past (more than 5 seconds ago) leaves `revocations` as it is, so that the ID and refresh tokens issued after that time go on working.
 
 The response that changes the password gives the client new tokens, so it stays signed in.
 
@@ -411,7 +411,7 @@ The fields of `accounts:update` that only admin requests can have (`INSUFFICIENT
 |---|---|
 | `disableUser` | Disables (`true`) or enables a user. Disabling also sets `validSince` and revokes the refresh tokens, so that the user's ID tokens stop working at once. |
 | `customAttributes` | Sets the custom claims, as a JSON string of an object, of at most 1000 characters (`CLAIMS_TOO_LARGE`). They cannot have the names of the ID token's own claims (`FORBIDDEN_CLAIM : <name>`). `"{}"` removes them. |
-| `validSince` | Revokes the tokens issued before it, in seconds since the epoch, and the refresh tokens |
+| `validSince` | Revokes the ID and refresh tokens issued before it, in seconds since the epoch |
 | `emailVerified` | Sets whether the email is verified |
 
 Custom claims set this way are in the ID tokens issued from the next refresh, as in Firebase.

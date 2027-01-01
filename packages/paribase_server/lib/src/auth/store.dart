@@ -436,9 +436,13 @@ class AuthStore {
   }
 
   /// Revokes every refresh token of [uid].
-  Future<void> deleteRefreshTokens(String uid) async {
-    await _table('refresh_tokens')
-        .getAll(uid, {'index': 'uid'})
+  /// Deletes the refresh tokens of [uid], or those [createdBefore] a time, in
+  /// seconds since the epoch.
+  Future<void> deleteRefreshTokens(String uid, {int? createdBefore}) async {
+    var tokens = _table('refresh_tokens').getAll(uid, {'index': 'uid'});
+    await (createdBefore == null
+            ? tokens
+            : tokens.filter((row) => row('createdAt').lt(createdBefore)))
         .delete()
         .run(connection);
   }

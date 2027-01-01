@@ -566,6 +566,7 @@ class RethinkUserStatuses implements UserStatuses {
         );
 
   Future<void> _start() async {
+    Cursor? started;
     try {
       var feed =
           await _table
@@ -578,7 +579,10 @@ class RethinkUserStatuses implements UserStatuses {
         return;
       }
       var ready = Completer<void>();
-      _feed = feed;
+      _feed = started = feed;
+      // Lost before it is ready, it is not waited for.
+      void lost(Object e) =>
+          ready.isCompleted ? _lost(e, feed) : ready.completeError(e);
       feed.listen(
         (event) {
           event as Map;
@@ -599,12 +603,14 @@ class RethinkUserStatuses implements UserStatuses {
           }
           _changes.add(uid);
         },
-        onError: (Object e) => _lost(e, feed),
-        onDone: () => _lost(StateError('The users feed ended.'), feed),
+        onError: lost,
+        onDone: () => lost(StateError('The users feed ended.')),
       );
       await ready.future.timeout(const Duration(seconds: 10));
     } catch (e) {
-      _lost(e);
+      _lost(e, started);
+      // It may still be open, if it took too long.
+      started?.close().ignore();
     }
   }
 

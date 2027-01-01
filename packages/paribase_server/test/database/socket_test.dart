@@ -35,12 +35,14 @@ class SocketServer {
     DatabaseSecurity security, {
     Duration reauthenticationTimeout = const Duration(seconds: 60),
     int maxQueuedBytes = 1024 * 1024,
+    Duration stallTimeout = const Duration(seconds: 10),
   }) async {
     var api = DatabaseApi(
       store,
       security: security,
       socketReauthenticationTimeout: reauthenticationTimeout,
       socketMaxQueuedBytes: maxQueuedBytes,
+      socketStallTimeout: stallTimeout,
     );
     var app = Angel()..fallback(api.handleRequest);
     var http = AngelHttp(app);
@@ -455,6 +457,22 @@ void main() {
       await client.close();
     });
 
+    test('a user who cannot be checked again is disconnected', () async {
+      var failing = FailingUsers()
+        ..statuses['alice'] = UserStatus(validSince: 0);
+      var server = await SocketServer.start(
+        store,
+        DatabaseSecurity(idTokens: idTokens(), rules: rules, users: failing),
+      );
+      var client = await server.connect();
+      client.send({'type': 'auth', 'token': token('alice')});
+      await client.next();
+      failing.failing = true;
+      failing.set(UserStatuses.everyone, null);
+      expect(await client.closed(), WebSocketStatus.internalServerError);
+      await server.close();
+    });
+
     test('without a new token, the connection closes with 1008', () async {
       var quick = await SocketServer.start(
         store,
@@ -469,6 +487,84 @@ void main() {
       await client.next();
       expect(await client.closed(), WebSocketStatus.policyViolation);
       await quick.close();
+    });
+  });
+
+  group('a client that reads slowly', () {
+    /// A client of `/big` and `/small`, whose socket the test reads.
+    Future<(SocketServer, StreamIterator<List<int>>)> connect({
+      required int maxQueuedBytes,
+      required Duration stallTimeout,
+    }) async {
+      var server = await SocketServer.start(
+        store,
+        security,
+        maxQueuedBytes: maxQueuedBytes,
+        stallTimeout: stallTimeout,
+      );
+      var socket = await Socket.connect('127.0.0.1', server.base.port);
+      socket.write(
+        'GET $streamsPath HTTP/1.1\r\nHost: localhost\r\n'
+        'Connection: Upgrade\r\nUpgrade: websocket\r\n'
+        'Sec-WebSocket-Version: 13\r\n'
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+        'Sec-WebSocket-Protocol: $streamsProtocol\r\n\r\n',
+      );
+      var reading = StreamIterator<List<int>>(socket);
+      await reading.moveNext();
+      for (var path in ['big', 'small']) {
+        var message = utf8.encode(
+          jsonEncode({'type': 'subscribe', 'id': path, 'path': '/$path'}),
+        );
+        // Masked with zeros.
+        socket.add([0x81, 0x80 | message.length, 0, 0, 0, 0, ...message]);
+      }
+      while (store.watchers < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      addTearDown(() async {
+        socket.destroy();
+        await server.close();
+      });
+      return (server, reading);
+    }
+
+    test('has longer for a large event that a small one follows', () async {
+      var (server, reading) = await connect(
+        maxQueuedBytes: 1024,
+        stallTimeout: const Duration(milliseconds: 300),
+      );
+      // Both in one turn of the event loop.
+      await store.write([
+        PathWrite(['big'], {'v': 'x' * (24 * 1024 * 1024)}),
+        PathWrite(['small'], {'v': 1}),
+      ]);
+      await write(['small'], {'v': 'x' * 2000});
+      // It reads nothing for longer than the timeout, then all.
+      await Future<void>.delayed(const Duration(seconds: 1));
+      expect(server.api.sockets.connections, 1);
+      var read = 0;
+      while (read < 24 * 1024 * 1024 + 2000 && await reading.moveNext()) {
+        read += reading.current.length;
+      }
+      expect(read, greaterThan(24 * 1024 * 1024 + 2000));
+    });
+
+    test('is cut off once 32 times the limit waits', () async {
+      const size = 512 * 1024;
+      var (server, reading) = await connect(
+        maxQueuedBytes: size,
+        stallTimeout: const Duration(minutes: 1),
+      );
+      // It goes on reading, but less than what comes.
+      var written = 0;
+      while (server.api.sockets.connections > 0 && written < 400) {
+        await write(['big'], {'v': '${written++}${'x' * size}'});
+        // All that arrived: some megabytes of the 15 written since.
+        if (written % 30 == 0) await reading.moveNext();
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(server.api.sockets.connections, 0);
     });
   });
 

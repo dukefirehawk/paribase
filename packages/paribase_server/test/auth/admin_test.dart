@@ -342,6 +342,23 @@ void main() async {
               '${epochSeconds(clock.subtract(const Duration(hours: 1)))}',
         });
         await call('lookup', {'idToken': user['idToken']}, admin: false);
+        expect(await refresh(user['refreshToken'] as String), hasStatus(200));
+
+        // Nor does it keep those of before.
+        await call('signInWithPassword', {
+          'email': 'alice@example.com',
+          'password': 'secret1',
+          'returnSecureToken': true,
+        }, admin: false);
+        await call('update', {
+          'localId': user['localId'],
+          'validSince':
+              '${epochSeconds(clock.subtract(const Duration(minutes: 1)))}',
+        });
+        expect(
+          await refresh(user['refreshToken'] as String),
+          isNot(hasStatus(200)),
+        );
       });
 
       test('validSince revokes the tokens of the same second', () async {

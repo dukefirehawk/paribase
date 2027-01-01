@@ -46,7 +46,7 @@ Key rules:
 - A key is 1 to 768 bytes of UTF-8. It must not contain `.`, `$`, `#`, `[`, `]`, `/` or the ASCII control characters 0–31 and 127, as in Firebase.
 - **Table keys** (depth 1) must match `[A-Za-z0-9_]{1,64}` and must not start with `_`, as they become RethinkDB table names. Keys starting with `_` are reserved for PariBase's own tables (e.g. `_rules`).
 - **Document keys** (depth 2) must be at most 127 bytes, the RethinkDB primary key limit.
-- A path has at most 20 keys, the deepest that can be written to RethinkDB. Firebase allows 32.
+- A path has at most 20 keys, and so has written data with the keys of its path, the deepest that can be written to RethinkDB. Anything deeper is a `400`. Firebase allows 32.
 - A path or key that breaks these rules is a `400`.
 - URL-encoded keys are decoded before they are checked.
 
@@ -410,7 +410,7 @@ The database API checks the ID tokens of PariBase's [Firebase Auth–compatible 
   - it was not issued before its user's tokens were last revoked (`validSince` and `revocations`, see the Auth API's specification, 3.3), so that revoked tokens stop working at once.
 
   Verification uses the `auth` section of `config/` and the `_auth_users` table, whether or not the Auth API's routes are enabled. Without signing keys, every token is refused. A token whose user does not exist, or is disabled, is refused too.
-- **Caching:** the users' `validSince` and `revocations` are kept in memory by each server process, which follows `_auth_users`' changefeed. A revocation therefore reaches every process. When a process lost the changefeed, as while the database restarts, it reads users from the table, and checks the users of its open streams again once the changefeed is back.
+- **Caching:** the users' `validSince` and `revocations` are kept in memory by each server process, which follows `_auth_users`' changefeed. A revocation therefore reaches every process. When a process lost the changefeed, as while the database restarts, it reads users from the table, and checks the users of its open streams again once the changefeed is back. A stream whose check fails, as the database does, is closed (a WebSocket with `1011`), for the client to connect again.
 - **No token:** `auth` is `null`.
 - **An invalid, expired or revoked token** is a `401` with `{"error": "Invalid token."}`, or `{"error": "Expired token."}` for one that has expired. The request is not served as anonymous.
 - **Admin requests:** `Authorization: Bearer <admin key>`, with one of `auth.admin_keys`, makes the request an admin request. The rules do not apply to admin requests, as in Firebase's Admin SDK. Only admin requests can read and write the rules.

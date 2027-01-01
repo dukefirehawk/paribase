@@ -592,7 +592,12 @@ class AuthApi {
     if (changesEmail && user.email != null) {
       await _store.releaseEmail(user.email!, user.uid);
     }
-    if (revokes) await _store.deleteRefreshTokens(user.uid);
+    if (revokes) {
+      await _store.deleteRefreshTokens(
+        user.uid,
+        createdBefore: revokesAll ? null : validSince,
+      );
+    }
     for (var identity in user.identities) {
       if (unlinked.contains(identity.providerId)) {
         await _store.releaseIdentity(

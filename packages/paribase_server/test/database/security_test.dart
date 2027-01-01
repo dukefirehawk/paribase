@@ -418,6 +418,28 @@ void main() async {
     });
   });
 
+  test('a stream whose user cannot be checked again ends', () async {
+    var failing = FailingUsers()..statuses['alice'] = UserStatus(validSince: 0);
+    var server = await Server.start(
+      store,
+      security: DatabaseSecurity(
+        idTokens: idTokens(),
+        rules: rules,
+        users: failing,
+      ),
+    );
+    addTearDown(server.close);
+    var stream = await server.watch(
+      '/notes.json',
+      headers: {'authorization': 'Bearer ${token('alice')}'},
+    );
+    addTearDown(stream.close);
+    await stream.nextPut();
+    failing.failing = true;
+    failing.set(UserStatuses.everyone, null);
+    expect(await stream.ended, isTrue);
+  });
+
   group('data in rules', () {
     const dataRules = """{
   "rules": {

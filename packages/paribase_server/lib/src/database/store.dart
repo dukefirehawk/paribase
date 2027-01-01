@@ -360,7 +360,9 @@ class RethinkStore implements DatabaseStore {
     if (value == null) return;
     var documents = [
       for (var MapEntry(:key, :value) in value.entries)
-        {'id': key, 'value': value},
+        // Made a query by itself, as the driver counts the list as one more
+        // level of nesting, of which there are only so many (maxPathDepth).
+        r.expr({'id': key, 'value': value}),
     ];
     // Documents written by another request after the delete are replaced.
     for (var i = 0; i < documents.length; i += 1000) {

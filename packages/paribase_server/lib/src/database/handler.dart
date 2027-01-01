@@ -222,6 +222,7 @@ class DatabaseApi {
         _notAtRoot(keys, method);
         var id = _pushIds.next();
         var child = [...keys, id];
+        checkPath(child);
         var check = security.checkWrite(
           requester,
           [child],
@@ -453,11 +454,25 @@ class DatabaseApi {
           .whenComplete(close);
     }
 
-    var rulesChanged = security.rules.changes.listen((_) async {
-      if (!await security.canRead(requester, keys, reader: _readDocument)) {
-        end('cancel', null);
+    // A check that fails, as the database does, ends the stream: the client
+    // opens it again, and is checked then.
+    Future<void> recheck(Future<void> Function() check) async {
+      try {
+        await check();
+      } catch (e, st) {
+        if (closed) return;
+        _logger.warning('A stream could not be checked again.', e, st);
+        close();
       }
-    });
+    }
+
+    var rulesChanged = security.rules.changes.listen(
+      (_) => recheck(() async {
+        if (!await security.canRead(requester, keys, reader: _readDocument)) {
+          end('cancel', null);
+        }
+      }),
+    );
     Timer? expiry;
     StreamSubscription<String>? userChanged;
     if (requester.uid case var uid?) {
@@ -470,11 +485,13 @@ class DatabaseApi {
           .where(
             (changed) => changed == uid || changed == UserStatuses.everyone,
           )
-          .listen((_) async {
-            if (!await security.isValid(requester)) {
-              end('auth_revoked', 'The credential was revoked.');
-            }
-          });
+          .listen(
+            (_) => recheck(() async {
+              if (!await security.isValid(requester)) {
+                end('auth_revoked', 'The credential was revoked.');
+              }
+            }),
+          );
     }
 
     try {

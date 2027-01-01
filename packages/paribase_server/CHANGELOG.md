@@ -21,7 +21,7 @@
 * **Security:** With `trust_x_forwarded_for`, the client's IP is the one that the proxy added to `X-Forwarded-For`, where it was the first, which a client can forge to get past the limits by IP. Behind more than one proxy, set the new `auth.rate_limits.trusted_proxies` to their number, or all clients share the limits of one.
 * **Security:** A key that an OpenID provider withdrew is refused after an hour, where it was accepted until the server was restarted. While the provider cannot be reached, the keys last read are used for 6 hours more.
 * **Security:** When the stored rules cannot be read as the server starts, requests get `503` until they can, where `default_rules` applied. Requests with an admin key, which need no rules, are served.
-* **Security:** A path of more than 20 keys is refused (`400`), where writing it was a `500`, as it is deeper than can be stored. One `PATCH` with a path of millions could use up the server's memory.
+* **Security:** A path of more than 20 keys, or data nested deeper than that with the keys of its path, is refused (`400`), where writing it was a `500`, as it is deeper than can be stored, and a `PATCH` could write some of its documents before it failed. One `PATCH` with a path of millions could use up the server's memory.
 * **Database:** A server-sent events stream whose client stops reading is ended once more than 1 MB waits for it and it took nothing for 10 seconds, where its events were kept in memory without bound, or within seconds once its token or the rules no longer allow it.
 * **Auth:** A `continueUrl`, `continueUri` or `requestUri` of an app's own scheme (`myapp://…`) is refused as any other that is not allowed, where it was a `500`.
 * **Auth:** Linking an identity provider twice at once no longer unlinks it, and redirect sign-ins that were never completed are deleted from the database.
@@ -30,7 +30,9 @@
 * **Configuration:** `bin/migrate.dart` reads the production configuration when `ANGEL_ENV` is not set, as the production server does, and no longer that of development. `bin/token.dart`, a tool of development, still reads that of development. `ANGEL_ENV` can still be set in `config/.env`.
 * **Security:** Revoking a user's tokens, as by a password reset, also revokes those issued in the same second, and stops requests that were under way. Whoever was locked out of an account could take it back with them. ID tokens of users whose tokens were revoked have a new claim, `firebase.revocations`.
 * **Security:** After the connection to RethinkDB was lost, requests get `503` until the rules are read again, as they may have changed meanwhile, and the users of open streams are checked again.
-* **Security:** A stream is ended if the rules changed or its user was revoked while it was opening.
+* **Security:** A stream is ended if the rules changed or its user was revoked while it was opening, or if the database fails as they are checked again, where a revoked user could go on reading.
+* **Auth:** An admin's `validSince` in the past revokes only the refresh tokens issued before it, where it revoked them all.
+* **Database:** Token checks no longer wait for up to 10 seconds when the database is lost just as the server starts to follow the users.
 * **Auth:** Keys of an OpenID provider of kinds that are not supported, such as `OKP`, are skipped, where they made every sign-in with the provider fail.
 * **Database:** A client that reads a large event slowly is no longer cut off while it is sent.
 * **Database:** A WebSocket cut off while its new token was being checked no longer leaves changefeeds running.

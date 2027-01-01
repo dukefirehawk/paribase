@@ -9,7 +9,7 @@ const maxKeyBytes = 768;
 /// primary key.
 const maxDocumentKeyBytes = 127;
 
-/// The most keys of a path: the deepest that `belatuk_rethinkdb` can write.
+/// The most keys of a path, with those nested in its value: the deepest that `belatuk_rethinkdb` can write.
 /// Firebase's limit is 32.
 const maxPathDepth = 20;
 
@@ -64,6 +64,12 @@ void checkPath(List<String> keys) {
 /// Checks a key at [depth] in the tree, where the children of the root are at
 /// depth 1 (tables) and their children at depth 2 (documents).
 void checkKey(String key, {required int depth}) {
+  if (depth > maxPathDepth) {
+    throw const DatabaseException.badRequest(
+      'The data must not be nested deeper than $maxPathDepth keys, with those '
+      'of its path.',
+    );
+  }
   if (key.isEmpty) {
     throw const DatabaseException.badRequest('Keys must not be empty.');
   }
