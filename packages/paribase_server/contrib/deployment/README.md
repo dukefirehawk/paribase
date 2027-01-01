@@ -16,7 +16,8 @@
 From `packages/paribase_server`, set the password of the database in a `.env` file, once. Every `podman-compose` command below needs it, and git ignores the file:
 
 ```bash
-(umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
+grep -qs '^PARIBASE__RETHINKDB__PASSWORD=' contrib/deployment/.env ||
+  (umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
 ```
 
 Then:

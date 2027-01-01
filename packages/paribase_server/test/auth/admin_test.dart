@@ -333,6 +333,29 @@ void main() async {
         );
       });
 
+      test('validSince in the past keeps the tokens issued after it', () async {
+        var user = await signUp('alice@example.com');
+        clock = clock.add(const Duration(minutes: 5));
+        await call('update', {
+          'localId': user['localId'],
+          'validSince':
+              '${epochSeconds(clock.subtract(const Duration(hours: 1)))}',
+        });
+        await call('lookup', {'idToken': user['idToken']}, admin: false);
+      });
+
+      test('validSince revokes the tokens of the same second', () async {
+        var user = await signUp('alice@example.com');
+        await call('update', {
+          'localId': user['localId'],
+          'validSince': '${epochSeconds(clock)}',
+        });
+        expect(
+          await error('lookup', {'idToken': user['idToken']}, admin: false),
+          'INVALID_ID_TOKEN',
+        );
+      });
+
       test('verifies an email, and changes the profile', () async {
         var user = await signUp('alice@example.com');
         var response = await call('update', {

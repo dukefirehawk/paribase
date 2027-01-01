@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:belatuk_rethinkdb/belatuk_rethinkdb.dart';
 import 'package:logging/logging.dart';
 import 'package:paribase_server/src/config/plugins/rethinkdb.dart';
+import 'package:paribase_server/src/database/errors.dart';
+import 'package:paribase_server/src/database/rules.dart';
+import 'package:paribase_server/src/database/security.dart';
 import 'package:test/test.dart';
 
 /// A proxy of RethinkDB, which the test stops and starts, as the database
@@ -109,6 +112,76 @@ void main() async {
       }
       expect(succeeded, greaterThan(100));
       expect(await query(), 2);
+    });
+
+    test('rules and users changed meanwhile are known at once', () async {
+      const database = 'paribase_reconnect_test';
+      var direct = await r.connect(host: host, port: 28015);
+      addTearDown(() async {
+        await r.dbDrop(database).run(direct);
+        direct.close();
+      });
+      if ((await r.dbList().run(direct) as List).contains(database)) {
+        await r.dbDrop(database).run(direct);
+      }
+      await r.dbCreate(database).run(direct);
+      var userTable = r.db(database).table('_auth_users');
+      await r.db(database).tableCreate('_auth_users').run(direct);
+      await userTable.wait().run(direct);
+      await userTable
+          .insert({'id': 'alice', 'validSince': 0, 'disabled': false})
+          .run(direct);
+
+      var logger = Logger.detached('test');
+      var rules = RethinkRules(
+        opened,
+        r,
+        database: database,
+        defaults: RuleSet.public,
+        logger: logger,
+      );
+      addTearDown(rules.close);
+      var users = RethinkUserStatuses(
+        opened,
+        r,
+        database: database,
+        logger: logger,
+      );
+      addTearDown(users.close);
+      await rules.save(RuleSet.public);
+      await rules.ready;
+      expect((await users.status('alice'))!.revocations, 0);
+      var everyone = users.changes.firstWhere(
+        (u) => u == UserStatuses.everyone,
+      );
+
+      await proxy.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      const closed = '{"rules": {}}';
+      await r
+          .db(database)
+          .table('_rules')
+          .insert({'id': 'rules', 'source': closed}, {'conflict': 'replace'})
+          .run(direct);
+      await userTable.get('alice').update({'revocations': 1}).run(direct);
+      await proxy.start();
+
+      // Requests are refused until the rules are read again: never are the old
+      // ones taken for those of now.
+      var waited = Stopwatch()..start();
+      while (true) {
+        try {
+          await rules.ready;
+          break;
+        } on DatabaseException catch (e) {
+          expect(e.statusCode, 503);
+          expect(waited.elapsed, lessThan(const Duration(seconds: 10)));
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      }
+      expect(rules.current.source, closed);
+      await everyone.timeout(const Duration(seconds: 10));
+      expect((await users.status('alice'))!.revocations, 1);
     });
 
     test('leaves a closed one closed', () async {

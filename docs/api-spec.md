@@ -253,7 +253,7 @@ event: keep-alive
 data: null
 ```
 
-The response is `200` with `Content-Type: text/event-stream` and `Cache-Control: no-cache`, and stays open until the client closes it. A client is disconnected when more than 1 MB of events waits to be sent to it and it took nothing for 10 seconds, or when more than 32 MB waits.
+The response is `200` with `Content-Type: text/event-stream` and `Cache-Control: no-cache`, and stays open until the client closes it. A client is disconnected when more than 1 MB of events waits to be sent to it and it took nothing for 10 seconds, or when more than 32 MB waits. A large event is sent in parts, each of which counts as taken.
 
 | Event | Data | Sent |
 |---|---|---|
@@ -261,7 +261,7 @@ The response is `200` with `Content-Type: text/event-stream` and `Cache-Control:
 | `patch` | `{"path": …, "data": {<child>: <value>, …}}` | Not sent by v1: every change is a `put` |
 | `keep-alive` | `null` | Every 30 seconds without other events |
 | `cancel` | `null` | When the [rules](#8-authentication-and-rules) stop allowing the read; the stream then closes |
-| `auth_revoked` | `"<reason>"` | With [tokens](#81-tokens), when the token expires, or its user's `validSince` passes its `iat`, or its user is disabled or deleted; the stream then closes, and the client reconnects with a new token |
+| `auth_revoked` | `"<reason>"` | With [tokens](#81-tokens), when the token expires, or is revoked, or its user is disabled or deleted; the stream then closes, and the client reconnects with a new token |
 
 - **Errors before the stream starts** (an invalid path, query parameters or `shallow` on a stream, the database not being available) are ordinary JSON error responses.
 - **Errors after the stream started:** the server closes the stream, and the client reconnects.
@@ -372,13 +372,13 @@ Each subscription is followed as a stream of [7.1](#71-changefeeds) is, by its o
 - **`cancel`** ends a subscription: the rules do not allow it, or stopped allowing it. Its `id` can then be used again.
 - **Events the client does not use:** `patch` events are not sent, as in 7.
 
-**Errors** of a message are sent as `{"type": "error", "id": "s1", "status": 400, "message": "…"}`, with the `id` of the subscription they are of, if any. They do not close the connection. The `status` is that of the same request over HTTP: `400`, `401` or `503`.
+**Errors** of a message are sent as `{"type": "error", "id": "s1", "status": 400, "message": "…"}`, with the `id` of the subscription they are of, if any. They do not close the connection. The `status` is that of the same request over HTTP: `400`, `401` or `503`. After a `503` the subscription is over, but the client can subscribe again after a while. An `auth` that cannot be checked, as the rules cannot be read, closes the connection with `1011` instead: the token is not at fault, and the client connects again.
 
 #### Keeping the connection
 
 - **Pings:** the server sends a WebSocket ping every 30 seconds, which browsers answer by themselves, and closes the connection if no pong comes within 30 seconds after.
 - **Application-level pings:** a client can also send `{"type": "ping"}`, answered by `{"type": "pong"}`, to check the connection from its side.
-- **Slow clients:** when more than 1 MB of messages waits to be sent to the client and it took nothing for 10 seconds, or when more than 32 MB waits, the server closes the connection with `4000` (too slow), rather than keep its events in memory without bound.
+- **Slow clients:** when more than 1 MB of messages waits to be sent to the client and it took nothing for 10 seconds (longer while a large message is sent: a second for each 128 KB), or when more than 32 MB waits, the server closes the connection with `4000` (too slow), rather than keep its events in memory without bound.
 - **When the server stops:** it closes connections with `1001` (going away).
 - **When the connection closes,** whoever closes it, every subscription and its changefeeds are stopped.
 
@@ -407,10 +407,10 @@ The database API checks the ID tokens of PariBase's [Firebase Auth–compatible 
   - it is signed with RS256 by one of the keys of `auth.signing_keys`, named by its `kid`;
   - its `iss` is `auth.issuer` and its `aud` is `auth.project_id`;
   - it has not expired (`exp`);
-  - it was not issued before its user's `validSince` (`iat`), so that revoked tokens stop working at once.
+  - it was not issued before its user's tokens were last revoked (`validSince` and `revocations`, see the Auth API's specification, 3.3), so that revoked tokens stop working at once.
 
   Verification uses the `auth` section of `config/` and the `_auth_users` table, whether or not the Auth API's routes are enabled. Without signing keys, every token is refused. A token whose user does not exist, or is disabled, is refused too.
-- **Caching:** the users' `validSince` are kept in memory by each server process, which follows `_auth_users`' changefeed. A revocation therefore reaches every process.
+- **Caching:** the users' `validSince` and `revocations` are kept in memory by each server process, which follows `_auth_users`' changefeed. A revocation therefore reaches every process. When a process lost the changefeed, as while the database restarts, it reads users from the table, and checks the users of its open streams again once the changefeed is back.
 - **No token:** `auth` is `null`.
 - **An invalid, expired or revoked token** is a `401` with `{"error": "Invalid token."}`, or `{"error": "Expired token."}` for one that has expired. The request is not served as anonymous.
 - **Admin requests:** `Authorization: Bearer <admin key>`, with one of `auth.admin_keys`, makes the request an admin request. The rules do not apply to admin requests, as in Firebase's Admin SDK. Only admin requests can read and write the rules.
@@ -472,7 +472,7 @@ PariBase supports a subset of Firebase's rules language, so that rules written f
 - **Writes:**
   - a `POST` is checked at the path of its new child;
   - a `PATCH` is checked at each path it writes, and writes nothing unless every path is allowed.
-- **Defaults:** when no rules are set, the `default_rules` of the `database` section apply. While the stored rules cannot be read after the server starts, requests are answered `503`, except those with an admin key.
+- **Defaults:** when no rules are set, the `default_rules` of the `database` section apply. While the stored rules cannot be read, as the server starts or after it lost the database, requests are answered `503`, except those with an admin key.
   - `authenticated` (the default) allows reads and writes by signed-in users only.
   - `public` allows everything. It is meant for development only: `config/development.yaml` sets it, so that requests without tokens work there.
 - **More of the language:** `.validate`, `data`, `newData`, `now`, operators and methods are in [8.3](#83-data-in-rules) (phase 6a). `.matches()`, `data` in `.read` and `root` are in [8.4](#84-regular-expressions-data-in-reads-and-root) (phase 6b). `.indexOn` is not planned.

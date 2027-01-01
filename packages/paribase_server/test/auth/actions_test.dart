@@ -413,6 +413,51 @@ void main() async {
       await signUp('alice@example.com');
     });
 
+    test('a password reset revokes what was issued in its second', () async {
+      // The clock stands still.
+      var signedUp = await signUp('alice@example.com');
+      var uid = signedUp['localId'] as String;
+      var before = (await store.user(uid))!;
+      var change = await send({
+        'requestType': 'VERIFY_AND_CHANGE_EMAIL',
+        'idToken': signedUp['idToken'],
+        'newEmail': 'mallory@example.com',
+      });
+      var reset = await send({
+        'requestType': 'PASSWORD_RESET',
+        'email': 'alice@example.com',
+      });
+      await call('resetPassword', {
+        'oobCode': reset.queryParameters['oobCode'],
+        'newPassword': 'secret2',
+      });
+      expect(
+        await error('lookup', {'idToken': signedUp['idToken']}),
+        'INVALID_ID_TOKEN',
+      );
+      expect(
+        await error('update', {'oobCode': change.queryParameters['oobCode']}),
+        'INVALID_OOB_CODE',
+      );
+      // A request that checked its token before the reset, and writes after.
+      await expectLater(
+        store.updateUser(
+          uid,
+          (u) => u.copyWith(email: 'mallory@example.com'),
+          revocations: before.revocations,
+        ),
+        throwsA(AuthException.invalidIdToken),
+      );
+      expect((await store.user(uid))!.email, 'alice@example.com');
+
+      var again = await call('signInWithPassword', {
+        'email': 'alice@example.com',
+        'password': 'secret2',
+        'returnSecureToken': true,
+      });
+      await call('lookup', {'idToken': again['idToken']});
+    });
+
     test('email change codes of before a password reset are stale', () async {
       var signedUp = await signUp('alice@example.com');
       var change = await send({
@@ -489,6 +534,17 @@ void main() async {
         );
         expect(await store.userByIdentity('github.com', '42'), isNull);
         await store.reserveIdentity('github.com', '42', 'another');
+      });
+
+      test('revokes the tokens its maker got in the same second', () async {
+        var squatter = await signUp('carol@example.com');
+        var response = await signInByLink('carol@example.com');
+        expect(response['localId'], squatter['localId']);
+        await call('lookup', {'idToken': response['idToken']});
+        expect(
+          await error('lookup', {'idToken': squatter['idToken']}),
+          'INVALID_ID_TOKEN',
+        );
       });
 
       test('keeps the password of a verified account', () async {

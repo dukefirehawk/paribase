@@ -136,7 +136,7 @@ extension _IdentityProviders on AuthApi {
         if (current.identityOf(profile.providerId) != null) {
           throw const AuthException('PROVIDER_ALREADY_LINKED');
         }
-        user = await _linkIdentity(current.uid, identity, now);
+        user = await _linkIdentity(current, identity, now);
       } else {
         user = linkedUser;
       }
@@ -151,6 +151,7 @@ extension _IdentityProviders on AuthApi {
               i.providerId == identity.providerId ? identity : i,
           ],
         ),
+        revocations: linkedUser.revocations,
       );
     } else {
       // A new user, unless the provider's email is another account's: that
@@ -254,10 +255,11 @@ extension _IdentityProviders on AuthApi {
   }
 
   Future<AuthUser> _linkIdentity(
-    String uid,
+    AuthUser user,
     ProviderIdentity identity,
     DateTime now,
   ) async {
+    var uid = user.uid;
     await _store.reserveIdentity(identity.providerId, identity.rawId, uid);
     try {
       return await _store.updateUser(uid, (u) {
@@ -272,7 +274,7 @@ extension _IdentityProviders on AuthApi {
           photoUrl: u.photoUrl ?? identity.photoUrl,
           lastLoginAt: now.millisecondsSinceEpoch,
         );
-      });
+      }, revocations: user.revocations);
     } catch (_) {
       await _store.unreserveIdentity(identity.providerId, identity.rawId, uid);
       rethrow;

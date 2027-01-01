@@ -39,6 +39,7 @@ extension _EmailActions on AuthApi {
           await _issueCode(
             type as String,
             uid: user.uid,
+            revocations: user.revocations,
             email: email,
             sendTo: email,
             apiKey: apiKey,
@@ -52,6 +53,7 @@ extension _EmailActions on AuthApi {
         await _issueCode(
           type as String,
           uid: user.uid,
+          revocations: user.revocations,
           email: email,
           sendTo: email,
           apiKey: apiKey,
@@ -69,6 +71,7 @@ extension _EmailActions on AuthApi {
         await _issueCode(
           type as String,
           uid: user.uid,
+          revocations: user.revocations,
           email: email,
           newEmail: newEmail,
           sendTo: newEmail,
@@ -158,6 +161,7 @@ extension _EmailActions on AuthApi {
   Future<String> _issueCode(
     String type, {
     String? uid,
+    int revocations = 0,
     required String email,
     String? newEmail,
     required String sendTo,
@@ -175,6 +179,7 @@ extension _EmailActions on AuthApi {
         email: email,
         newEmail: newEmail,
         createdAt: epochSeconds(now),
+        revocations: revocations,
         expiresAt: now.add(_codeLifetime).millisecondsSinceEpoch,
       ),
     );
@@ -291,12 +296,15 @@ extension _EmailActions on AuthApi {
       throw const AuthException('INVALID_OOB_CODE');
     }
     if (code.requestType != 'VERIFY_EMAIL' &&
-        code.createdAt < user.validSince) {
+        (code.createdAt < user.validSince ||
+            code.revocations < user.revocations)) {
       throw const AuthException('INVALID_OOB_CODE');
     }
     if (user.disabled) throw AuthException.userDisabled;
     return (code, user);
   }
+
+  static const _staleCode = AuthException('INVALID_OOB_CODE');
 
   /// Uses the code [value], which [_codeOf] checked: only one request can.
   Future<void> _take(Object? value) async {
@@ -343,18 +351,23 @@ extension _EmailActions on AuthApi {
     // its owner, who resets the password now: the identity providers they
     // linked stop working, as their password and sessions do.
     var unlinked = const <ProviderIdentity>[];
-    await _store.updateUser(user!.uid, (u) {
-      unlinked = u.emailVerified ? const [] : u.identities;
-      return u.copyWith(
-        passwordHash: hash,
-        passwordUpdatedAt: now.millisecondsSinceEpoch,
-        // Following the link shows that the user has the email.
-        emailVerified: u.email == code.email ? true : u.emailVerified,
-        identities: u.emailVerified ? null : const [],
-        provider: u.emailVerified ? null : 'password',
-        validSince: epochSeconds(now),
-      );
-    });
+    await _store.updateUser(
+      user!.uid,
+      (u) {
+        unlinked = u.emailVerified ? const [] : u.identities;
+        return u.copyWith(
+          passwordHash: hash,
+          passwordUpdatedAt: now.millisecondsSinceEpoch,
+          // Following the link shows that the user has the email.
+          emailVerified: u.email == code.email ? true : u.emailVerified,
+          identities: u.emailVerified ? null : const [],
+          provider: u.emailVerified ? null : 'password',
+          validSince: epochSeconds(now),
+        );
+      },
+      revocations: user.revocations,
+      revoked: _staleCode,
+    );
     await _store.deleteRefreshTokens(user.uid);
     await _releaseIdentities(user.uid, unlinked);
     return {
@@ -393,6 +406,8 @@ extension _EmailActions on AuthApi {
             emailVerified: true,
             validSince: epochSeconds(now),
           ),
+          revocations: user.revocations,
+          revoked: _staleCode,
         );
       } catch (_) {
         await _store.unreserveEmail(newEmail, user.uid);

@@ -29,7 +29,7 @@ The Angel3 server.
   - `migrate.dart up`: creates the database and its tables, those of the services, `_rules`, and the `_auth_*` tables with their indexes;
   - `keys.dart`: generates an Auth signing key into `config/keys/` (git-ignored), and prints an API key and an admin key;
   - `token.dart`: mints a custom token, for development.
-- **Configuration** (`config/`): `default.yaml`, `development.yaml`, `production.yaml`, selected by `ANGEL_ENV`, of the process or `config/.env` (`environmentName` in `lib/src/config/config.dart`, which every program of `bin/` uses). Unset, it is `development` in `bin/dev.dart` and `production` in the others.
+- **Configuration** (`config/`): `default.yaml`, `development.yaml`, `production.yaml`, selected by `ANGEL_ENV`, of the process or `config/.env` (`environmentName` in `lib/src/config/config.dart`, which every program of `bin/` uses). Unset, it is `development` in `bin/dev.dart` and `bin/token.dart`, and `production` in the others.
 - `lib/paribase_server.dart` configures, in order: configuration and plugins, the starter services, **auth**, **database**, then the routes and static files. Auth and database must come before the static files, which would otherwise answer their paths.
 - **`lib/src/database/`**: the database API, at every path ending in `.json`.
   - **Requests** (`handler.dart`): `DatabaseApi` handles them, streams included.

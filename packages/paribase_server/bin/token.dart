@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:angel3_configuration/angel3_configuration.dart';
-import 'package:angel3_production/angel3_production.dart' show Runner;
+import 'package:angel3_framework/angel3_framework.dart' show angelEnv;
 import 'package:file/local.dart';
 import 'package:paribase_server/src/auth/tokens.dart';
 import 'package:paribase_server/src/config/config.dart'
@@ -13,6 +13,7 @@ import 'package:paribase_server/src/config/config.dart'
 ///
 ///     dart bin/token.dart --uid alice [--iss backend] [--claim role=editor]
 ///
+/// It reads the development configuration unless `ANGEL_ENV` names another.
 /// Sign in with it at `accounts:signInWithCustomToken`. A claim's value is
 /// read as JSON if it is JSON (`--claim level=3`), and as a string otherwise.
 void main(List<String> args) async {
@@ -56,7 +57,7 @@ void main(List<String> args) async {
     const LocalFileSystem(),
     overrideEnvironmentName: environmentName(
       const LocalFileSystem(),
-      Runner.environment.value,
+      angelEnv.value,
     ),
     envPrefix: configurationEnvPrefix,
   );

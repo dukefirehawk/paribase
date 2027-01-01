@@ -27,6 +27,9 @@ class FakeProvider {
   /// Whether [key] is no longer published.
   var keyWithdrawn = false;
 
+  /// More keys it publishes, before [key].
+  final otherKeys = <Map<String, Object?>>[];
+
   /// Whether its keys cannot be read, and how often they were asked for.
   var keysFail = false;
   var keyRequests = 0;
@@ -128,7 +131,7 @@ class FakeProvider {
           return;
         }
         body = {
-          'keys': [if (!keyWithdrawn) key.publicJwk],
+          'keys': [...otherKeys, if (!keyWithdrawn) key.publicJwk],
         };
       case '/oidc/token' || '/github/login/oauth/access_token':
         var form = Uri.splitQueryString(

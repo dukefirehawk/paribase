@@ -23,6 +23,10 @@ const reservedClaims = {
 int epochSeconds([DateTime? time]) =>
     (time ?? DateTime.now()).millisecondsSinceEpoch ~/ 1000;
 
+/// The user's `revocations` when the ID token of [claims] was issued.
+int revocationsOf(Map<String, Object?> claims) =>
+    ((claims['firebase'] as Map?)?['revocations'] as num?)?.toInt() ?? 0;
+
 /// Signs and verifies ID tokens (see `docs/auth-spec.md`, 3.1).
 class IdTokens {
   final List<OpenIdSigningKey> keys;
@@ -62,6 +66,7 @@ class IdTokens {
     required String signInProvider,
     Map<String, Object?> userClaims = const {},
     Map<String, Object?> identities = const {},
+    int revocations = 0,
     DateTime? now,
   }) {
     var iat = epochSeconds(now);
@@ -77,13 +82,15 @@ class IdTokens {
       'firebase': {
         'identities': identities,
         'sign_in_provider': signInProvider,
+        if (revocations > 0) 'revocations': revocations,
       },
     });
   }
 
   /// The claims of [token], an ID token of these keys, or throws
   /// [AuthException.invalidIdToken], or [AuthException.tokenExpired] for one
-  /// that has expired. It does not check the user's `validSince`.
+  /// that has expired. It does not check whether the
+  /// user's tokens were revoked.
   Map<String, Object?> verify(String token, {DateTime? now}) {
     var jwt = Jwt.parse(token) ?? (throw AuthException.invalidIdToken);
     if (jwt.header['alg'] != 'RS256') throw AuthException.invalidIdToken;

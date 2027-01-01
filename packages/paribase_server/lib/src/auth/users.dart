@@ -59,6 +59,11 @@ class AuthUser {
   /// Tokens issued before, in seconds since the epoch, are revoked.
   final int validSince;
 
+  /// How many times the user's tokens were revoked. Tokens and codes carry the
+  /// number of when they were issued, and are revoked once it is higher here:
+  /// [validSince] alone, in seconds, would leave those of the same second.
+  final int revocations;
+
   /// In milliseconds since the epoch.
   final int createdAt;
   final int? lastLoginAt;
@@ -77,6 +82,7 @@ class AuthUser {
     required this.provider,
     this.identities = const [],
     required this.validSince,
+    this.revocations = 0,
     required this.createdAt,
     this.lastLoginAt,
     this.lastRefreshAt,
@@ -85,6 +91,9 @@ class AuthUser {
 
   static const _unset = Object();
 
+  /// A copy with other values. Giving [validSince] counts as one of the
+  /// [revocations], which revokes every token there is, unless [revokesAll] is
+  /// false: then only those issued before [validSince] are revoked.
   AuthUser copyWith({
     Object? email = _unset,
     Object? passwordHash = _unset,
@@ -96,6 +105,7 @@ class AuthUser {
     String? provider,
     List<ProviderIdentity>? identities,
     int? validSince,
+    bool revokesAll = true,
     int? lastLoginAt,
     int? lastRefreshAt,
     int? passwordUpdatedAt,
@@ -115,6 +125,9 @@ class AuthUser {
     provider: provider ?? this.provider,
     identities: identities ?? this.identities,
     validSince: validSince ?? this.validSince,
+    revocations: validSince == null || !revokesAll
+        ? revocations
+        : revocations + 1,
     createdAt: createdAt,
     lastLoginAt: lastLoginAt ?? this.lastLoginAt,
     lastRefreshAt: lastRefreshAt ?? this.lastRefreshAt,
@@ -134,6 +147,7 @@ class AuthUser {
     'provider': provider,
     'identities': [for (var identity in identities) identity.toDocument()],
     'validSince': validSince,
+    'revocations': revocations,
     'createdAt': createdAt,
     'lastLoginAt': ?lastLoginAt,
     'lastRefreshAt': ?lastRefreshAt,
@@ -157,6 +171,7 @@ class AuthUser {
         ProviderIdentity.fromDocument(identity as Map),
     ],
     validSince: (document['validSince'] as num).toInt(),
+    revocations: (document['revocations'] as num?)?.toInt() ?? 0,
     createdAt: (document['createdAt'] as num).toInt(),
     lastLoginAt: (document['lastLoginAt'] as num?)?.toInt(),
     lastRefreshAt: (document['lastRefreshAt'] as num?)?.toInt(),

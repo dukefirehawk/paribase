@@ -41,6 +41,19 @@ const userRules = '''{
   }
 }''';
 
+/// A store where something changes just as a stream of it opens.
+class ChangingStore extends MemoryStore {
+  final void Function() change;
+
+  ChangingStore(this.change);
+
+  @override
+  Stream<PutEvent> watch(List<String> keys) {
+    change();
+    return super.watch(keys);
+  }
+}
+
 void main() async {
   late MemoryStore store;
   late MemoryRules rules;
@@ -369,6 +382,39 @@ void main() async {
       await rules.save(RuleSet.parse('{"rules": {}}'));
       expect(await stream.isQuiet(), isTrue);
       stream.close();
+    });
+  });
+
+  group('a stream that is opening', () {
+    Future<StreamClient> open(void Function() change) async {
+      var server = await Server.start(
+        ChangingStore(change)
+          ..root = {
+            'notes': {'a': 1},
+          },
+        security: security,
+      );
+      addTearDown(server.close);
+      var stream = await server.watch(
+        '/notes.json',
+        headers: {'authorization': 'Bearer ${token('alice')}'},
+      );
+      addTearDown(stream.close);
+      return stream;
+    }
+
+    test('ends if the rules changed', () async {
+      var stream = await open(() => rules.save(RuleSet.parse('{"rules": {}}')));
+      expect(await stream.next(), (event: 'cancel', data: null));
+      expect(await stream.ended, isTrue);
+    });
+
+    test('ends if the user was revoked', () async {
+      var stream = await open(
+        () => users.set('alice', UserStatus(validSince: 0, revocations: 1)),
+      );
+      expect((await stream.next()).event, 'auth_revoked');
+      expect(await stream.ended, isTrue);
     });
   });
 

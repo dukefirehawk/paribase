@@ -275,6 +275,24 @@ void main() async {
         },
       );
 
+      test('skips keys of kinds it does not know', () async {
+        provider.otherKeys.addAll([
+          {'kty': 'OKP', 'crv': 'Ed25519', 'kid': 'ed', 'x': 'AAAA'},
+          {'kty': 'future', 'kid': 'new'},
+        ]);
+        addTearDown(provider.otherKeys.clear);
+        var oidc = OidcProvider(
+          'oidc.test',
+          issuer: provider.issuer,
+          settings: const ProviderSettings(
+            clientId: FakeProvider.clientId,
+            clientIds: {FakeProvider.clientId},
+          ),
+          client: http.Client(),
+        );
+        await oidc.verifyIdToken(provider.idToken('sub-1'));
+      });
+
       test('an outage of the provider does not stop sign-ins', () async {
         OidcProvider oidc({required Duration stale}) => OidcProvider(
           'oidc.test',

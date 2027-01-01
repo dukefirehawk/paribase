@@ -114,6 +114,25 @@ class Client {
   Future<void> close() => socket.close();
 }
 
+/// Rules that can be lost, as when the database is.
+class WaitingRules extends MemoryRules {
+  final gate = Completer<void>();
+  final asked = Completer<void>();
+
+  WaitingRules(super.current);
+
+  /// Whether reading them fails, or waits until [gate] completes.
+  var failing = false, waits = false;
+
+  @override
+  Future<void> get ready async {
+    if (failing) throw const DatabaseException(503, 'Not available yet.');
+    if (!waits) return;
+    asked.complete();
+    await gate.future;
+  }
+}
+
 void main() {
   late MemoryStore store;
   late MemoryRules rules;
@@ -147,6 +166,51 @@ void main() {
   });
 
   tearDown(() => server.close());
+
+  group('while the rules cannot be read', () {
+    late WaitingRules waiting;
+    late SocketServer server;
+
+    setUp(() async {
+      waiting = WaitingRules(RuleSet.public);
+      server = await SocketServer.start(
+        store,
+        DatabaseSecurity(idTokens: idTokens(), rules: waiting, users: users),
+      );
+    });
+
+    tearDown(() => server.close());
+
+    test('a token is not refused, but the connection closed', () async {
+      var client = await server.connect();
+      waiting.failing = true;
+      client.send({'type': 'auth', 'token': token('alice')});
+      expect(await client.closed(), WebSocketStatus.internalServerError);
+    });
+
+    test('a subscription gets a 503', () async {
+      var client = await server.connect();
+      waiting.failing = true;
+      client.send({'type': 'subscribe', 'id': 's1', 'path': '/rooms'});
+      var error = await client.next();
+      expect(error['type'], 'error');
+      expect(error['id'], 's1');
+      expect(error['status'], 503);
+      await client.close();
+    });
+
+    test('one that waits when the connection ends is not started', () async {
+      var client = await server.connect();
+      waiting.waits = true;
+      client.send({'type': 'subscribe', 'id': 's1', 'path': '/rooms'});
+      await waiting.asked.future;
+      await server.api.sockets.close();
+      waiting.gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(store.watchers, 0);
+      await client.close();
+    });
+  });
 
   group('the connection', () {
     test('needs the subprotocol, and a database', () async {
@@ -365,6 +429,28 @@ void main() {
       client.send({'type': 'auth', 'token': token('alice')});
       await client.next();
       users.set('alice', UserStatus(validSince: epochSeconds() + 10));
+      expect((await client.next())['type'], 'auth_revoked');
+      await client.close();
+    });
+
+    test('a user revoked unnoticed cannot subscribe', () async {
+      var client = await server.connect();
+      client.send({'type': 'auth', 'token': token('alice')});
+      await client.next();
+      // As while the database was away: no change is told of.
+      users.statuses['alice'] = UserStatus(validSince: 0, revocations: 1);
+      client.send({'type': 'subscribe', 'id': 's1', 'path': '/rooms'});
+      expect((await client.next())['type'], 'auth_revoked');
+      expect(store.watchers, 0);
+      await client.close();
+    });
+
+    test('users are checked again once changes may have been missed', () async {
+      var client = await server.connect();
+      client.send({'type': 'auth', 'token': token('alice')});
+      await client.next();
+      users.statuses['alice'] = UserStatus(validSince: 0, revocations: 1);
+      users.set(UserStatuses.everyone, null);
       expect((await client.next())['type'], 'auth_revoked');
       await client.close();
     });

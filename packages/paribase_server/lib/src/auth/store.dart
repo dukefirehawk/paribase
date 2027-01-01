@@ -38,6 +38,9 @@ class OobCode {
   final int createdAt;
   final int expiresAt;
 
+  /// The user's `revocations` when it was made.
+  final int revocations;
+
   const OobCode({
     required this.requestType,
     this.uid,
@@ -45,6 +48,7 @@ class OobCode {
     this.newEmail,
     required this.createdAt,
     required this.expiresAt,
+    this.revocations = 0,
   });
 
   Map<String, Object?> toDocument(String id) => {
@@ -55,6 +59,7 @@ class OobCode {
     'newEmail': ?newEmail,
     'createdAt': createdAt,
     'expiresAt': expiresAt,
+    'revocations': revocations,
   };
 
   factory OobCode.fromDocument(Map document) => OobCode(
@@ -64,6 +69,7 @@ class OobCode {
     newEmail: document['newEmail'] as String?,
     createdAt: (document['createdAt'] as num).toInt(),
     expiresAt: (document['expiresAt'] as num).toInt(),
+    revocations: (document['revocations'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -84,12 +90,16 @@ class StoredRefreshToken {
   /// it is refreshed to.
   final Map<String, Object?> claims;
 
+  /// The user's `revocations` when it was made.
+  final int revocations;
+
   const StoredRefreshToken({
     required this.uid,
     required this.createdAt,
     required this.authTime,
     required this.signInProvider,
     this.claims = const {},
+    this.revocations = 0,
   });
 }
 
@@ -228,14 +238,22 @@ class AuthStore {
   /// Replaces the user [uid] by `change(user)`, atomically: if the user was
   /// changed after it was read, it is read again and [change] run again.
   /// Throws [AuthException.userNotFound] if there is no such user.
+  ///
+  /// For a change that a token, code or password allows, [revocations] is
+  /// that of the user when it was checked: if the user's tokens were revoked
+  /// since, as by a password reset, nothing is changed, and [revoked] thrown.
   Future<AuthUser> updateUser(
     String uid,
-    FutureOr<AuthUser> Function(AuthUser user) change,
-  ) async {
+    FutureOr<AuthUser> Function(AuthUser user) change, {
+    int? revocations,
+    AuthException revoked = AuthException.invalidIdToken,
+  }) async {
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
       var old = await _table('users').get(uid).run(connection) as Map?;
       if (old == null) throw AuthException.userNotFound;
-      var updated = await change(AuthUser.fromDocument(old));
+      var user = AuthUser.fromDocument(old);
+      if (revocations != null && user.revocations > revocations) throw revoked;
+      var updated = await change(user);
       var result =
           await _table('users')
                   .get(uid)
@@ -399,6 +417,7 @@ class AuthStore {
           'authTime': token.authTime,
           'signInProvider': token.signInProvider,
           'claims': token.claims,
+          'revocations': token.revocations,
         })
         .run(connection);
   }
@@ -412,6 +431,7 @@ class AuthStore {
       authTime: (row['authTime'] as num).toInt(),
       signInProvider: row['signInProvider'] as String,
       claims: Map<String, Object?>.from(row['claims'] as Map? ?? const {}),
+      revocations: (row['revocations'] as num?)?.toInt() ?? 0,
     );
   }
 

@@ -16,6 +16,16 @@ class Backlog {
 
   static const _maxBursts = 32;
 
+  /// The size of what is being sent, if [progress] is only told of once it is
+  /// all sent: it has longer, by [_slowest].
+  var sending = 0;
+
+  /// The slowest that a client may take it, in bytes a second.
+  static const _slowest = 128 * 1024;
+
+  Duration get _timeout =>
+      stallTimeout + Duration(milliseconds: sending * 1000 ~/ _slowest);
+
   var _waiting = 0;
   var _ended = false;
   Timer? _timer;
@@ -33,7 +43,7 @@ class Backlog {
     if (_waiting > maxBytes * _maxBursts) {
       _stalled();
     } else if (_waiting > maxBytes) {
-      _timer ??= Timer(stallTimeout, _stalled);
+      _timer ??= Timer(_timeout, _stalled);
     }
   }
 
@@ -43,9 +53,7 @@ class Backlog {
   /// The client took something: it has [stallTimeout] again for the next.
   void progress() {
     _timer?.cancel();
-    _timer = _ended || _waiting <= maxBytes
-        ? null
-        : Timer(stallTimeout, _stalled);
+    _timer = _ended || _waiting <= maxBytes ? null : Timer(_timeout, _stalled);
   }
 
   /// Stops watching, as the stream ends.

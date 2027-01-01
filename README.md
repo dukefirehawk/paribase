@@ -43,7 +43,8 @@ With [Podman](https://podman.io/) and [`podman-compose`](https://github.com/cont
 
 ```bash
 # The database's password, which every podman-compose command needs
-(umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
+grep -qs '^PARIBASE__RETHINKDB__PASSWORD=' contrib/deployment/.env ||
+  (umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
 
 PARIBASE__DATABASE__TABLES='[users]' PARIBASE__DATABASE__DEFAULT_RULES=public \
   podman-compose -f contrib/deployment/compose.yaml up --build -d

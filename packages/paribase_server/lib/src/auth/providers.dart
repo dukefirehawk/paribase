@@ -303,16 +303,25 @@ class OidcProvider implements IdentityProvider {
     return _keys[kid];
   }
 
+  /// The key of [json], or `null` if it is of a kind that is not supported,
+  /// such as `OKP`, which must not stop the others from being read.
+  static JsonWebKey? _parse(Map json) {
+    try {
+      return JsonWebKey.fromJson(Map<String, dynamic>.from(json));
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _fetchKeys() async {
     var set = await _getJson(client, _endpoint(await _document(), 'jwks_uri'));
-    _keysFetchedAt = DateTime.now();
+    var listed = set['keys'];
     _keys = {
-      for (var json in set['keys'] as List? ?? const [])
-        if ((json as Map)['use'] != 'enc')
-          '${json['kid']}': JsonWebKey.fromJson(
-            Map<String, dynamic>.from(json),
-          )!,
+      for (var json in listed is List ? listed : const [])
+        if (json is Map && json['use'] != 'enc')
+          '${json['kid']}': ?_parse(json),
     };
+    _keysFetchedAt = DateTime.now();
     _keysFailedAt = null;
   }
 

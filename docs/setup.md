@@ -19,7 +19,8 @@ The database trusts a token only if one of the server's **signing keys** signed 
 The image includes `keys`, which generates them without the Dart SDK. From `packages/paribase_server`, set the database's password, which every `podman-compose` command needs, build the image, then run `keys` from it:
 
 ```bash
-(umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
+grep -qs '^PARIBASE__RETHINKDB__PASSWORD=' contrib/deployment/.env ||
+  (umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
 podman-compose -f contrib/deployment/compose.yaml build
 podman run --rm --umask 0077 -v ./config/keys:/app/config/keys:z localhost/paribase:latest /app/bin/keys
 ```

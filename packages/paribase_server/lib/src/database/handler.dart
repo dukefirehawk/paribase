@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
+import 'dart:typed_data';
 
 import 'package:angel3_framework/angel3_framework.dart';
 import 'package:angel3_framework/http.dart' show HttpResponseContext;
@@ -291,6 +293,9 @@ class DatabaseApi {
     }
   }
 
+  /// How much of an event is written at once.
+  static const _partBytes = 64 * 1024;
+
   /// Streams the changes at [keys] as server-sent events, until the client
   /// disconnects or the stream fails.
   Future<void> _stream(
@@ -400,18 +405,34 @@ class DatabaseApi {
           .then<void>((_) async {
             if (waits) backlog.remove(text.length);
             if (closed) return;
-            socket.write(text);
-            await socket.flush();
+            // In parts, so that a client that takes long for a large event is
+            // not taken for one that stopped reading.
+            var bytes = utf8.encode(text);
+            for (var i = 0; i < bytes.length; i += _partBytes) {
+              socket.add(
+                Uint8List.sublistView(
+                  bytes,
+                  i,
+                  min(i + _partBytes, bytes.length),
+                ),
+              );
+              await socket.flush();
+              if (closed) return;
+              backlog.progress();
+            }
             unsent--;
-            backlog.progress();
           })
           .catchError((Object _) => close());
     }
 
-    void put(PutEvent event) => send('put', {
-      'path': formatPath(event.path),
-      'data': present(event.data),
-    });
+    var ending = false;
+    void put(PutEvent event) {
+      if (ending) return;
+      send('put', {
+        'path': formatPath(event.path),
+        'data': present(event.data),
+      });
+    }
 
     var keepAlive = Timer.periodic(keepAliveInterval ~/ 2, (_) {
       if (DateTime.now().difference(lastWrite) >= keepAliveInterval) {
@@ -421,7 +442,6 @@ class DatabaseApi {
 
     // The stream ends when the rules stop allowing the read (`cancel`), or
     // when its token expires or is revoked (`auth_revoked`).
-    var ending = false;
     void end(String event, Object? data) {
       if (closed || ending) return;
       ending = true;
@@ -447,7 +467,9 @@ class DatabaseApi {
         end('auth_revoked', 'The credential has expired.');
       });
       userChanged = security.users?.changes
-          .where((changed) => changed == uid)
+          .where(
+            (changed) => changed == uid || changed == UserStatuses.everyone,
+          )
           .listen((_) async {
             if (!await security.isValid(requester)) {
               end('auth_revoked', 'The credential was revoked.');
@@ -456,8 +478,19 @@ class DatabaseApi {
     }
 
     try {
+      // What changed while the stream was opening, before it followed the
+      // rules and the user.
+      if (!await security.isValid(requester)) {
+        end('auth_revoked', 'The credential was revoked.');
+      } else if (!await security.canRead(
+        requester,
+        keys,
+        reader: _readDocument,
+      )) {
+        end('cancel', null);
+      }
       put(events.current);
-      while (await events.moveNext()) {
+      while (!ending && await events.moveNext()) {
         // Rules that read the data are checked again before each event: the
         // event that makes them stop allowing the read is not sent.
         if (security.readNeedsData(requester, keys) &&

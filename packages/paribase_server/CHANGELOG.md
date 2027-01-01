@@ -27,7 +27,14 @@
 * **Auth:** Linking an identity provider twice at once no longer unlinks it, and redirect sign-ins that were never completed are deleted from the database.
 * **Auth:** Creating a user whose uid and email are those of an existing one, as by an import run twice, no longer makes the existing user unable to sign in with their email.
 * **Database:** A WebSocket of streams whose client reads is no longer closed when a large write makes more than 1 MB of messages at once.
-* **Configuration:** `bin/migrate.dart` and `bin/token.dart` read the production configuration when `ANGEL_ENV` is not set, as the production server does, and no longer that of development. `ANGEL_ENV` can still be set in `config/.env`.
+* **Configuration:** `bin/migrate.dart` reads the production configuration when `ANGEL_ENV` is not set, as the production server does, and no longer that of development. `bin/token.dart`, a tool of development, still reads that of development. `ANGEL_ENV` can still be set in `config/.env`.
+* **Security:** Revoking a user's tokens, as by a password reset, also revokes those issued in the same second, and stops requests that were under way. Whoever was locked out of an account could take it back with them. ID tokens of users whose tokens were revoked have a new claim, `firebase.revocations`.
+* **Security:** After the connection to RethinkDB was lost, requests get `503` until the rules are read again, as they may have changed meanwhile, and the users of open streams are checked again.
+* **Security:** A stream is ended if the rules changed or its user was revoked while it was opening.
+* **Auth:** Keys of an OpenID provider of kinds that are not supported, such as `OKP`, are skipped, where they made every sign-in with the provider fail.
+* **Database:** A client that reads a large event slowly is no longer cut off while it is sent.
+* **Database:** A WebSocket cut off while its new token was being checked no longer leaves changefeeds running.
+* **Security:** A `config/.env` is no longer copied into a container image built from the source, where whoever could pull the image could read its secrets.
 * **Database:** The server reconnects to RethinkDB when the connection is lost, as when the database restarts. Every request failed until the server was restarted.
 * **Database:** The request of a stream is closed when the stream ends, over server-sent events and over a WebSocket. `angel3_framework` 10.5 and later leave this to the handler, so each stream would have kept its request in memory.
 

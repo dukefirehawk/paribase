@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:paribase/paribase.dart';
@@ -70,6 +71,56 @@ void main() {
       statuses = [502, 504];
       expect(await values.moveNext(), isTrue);
       await values.cancel();
+    }, timeout: const Timeout(Duration(seconds: 10)));
+
+    test('over a WebSocket goes on after a 503 of its own', () async {
+      var errors = 2, subscribes = 0, connections = 0;
+      var server = await HttpServer.bind('127.0.0.1', 0);
+      addTearDown(() => server.close(force: true));
+      server
+          .transform(
+            WebSocketTransformer(protocolSelector: (_) => 'paribase.v1'),
+          )
+          .listen((socket) {
+            connections++;
+            socket.listen((message) {
+              var json = jsonDecode(message as String) as Map;
+              if (json['type'] == 'auth') {
+                socket.add(jsonEncode({'type': 'auth', 'ok': true}));
+              } else if (json['type'] == 'subscribe') {
+                subscribes++;
+                socket.add(
+                  jsonEncode(
+                    errors-- > 0
+                        ? {
+                            'type': 'error',
+                            'id': json['id'],
+                            'status': 503,
+                            'message': 'The stream failed.',
+                          }
+                        : {
+                            'type': 'put',
+                            'id': json['id'],
+                            'path': '/',
+                            'data': 'Hello',
+                          },
+                  ),
+                );
+              }
+            });
+          });
+      var paribase = Paribase.connect(
+        'http://127.0.0.1:${server.port}',
+        apiKey: 'api',
+        adminKey: 'admin',
+      );
+      addTearDown(paribase.close);
+      paribase.database
+        ..transport = StreamTransport.webSocket
+        ..maxReconnectDelay = const Duration(milliseconds: 20);
+      expect(await paribase.database.ref('notes').onValue.first, 'Hello');
+      expect(subscribes, 3);
+      expect(connections, 1);
     }, timeout: const Timeout(Duration(seconds: 10)));
 
     test('fails on an error that stays', () async {

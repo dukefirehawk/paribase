@@ -99,7 +99,8 @@ Before deploying, generate the secrets of the Auth API with `dart bin/keys.dart`
 
     ```bash
     # Set the database's password, once: every command below needs it
-    (umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
+    grep -qs '^PARIBASE__RETHINKDB__PASSWORD=' contrib/deployment/.env ||
+      (umask 077; echo "PARIBASE__RETHINKDB__PASSWORD=$(openssl rand -hex 24)" >> contrib/deployment/.env)
 
     # Build the image, and start the database, the migrations and the server
     podman-compose -f contrib/deployment/compose.yaml up --build -d
@@ -195,7 +196,7 @@ To turn it on:
     dart bin/migrate.dart up
     ```
 
-3. For custom tokens, add `custom_token` to `auth.sign_in_methods` and a key to `auth.custom_token_keys`. `dart bin/token.dart --uid alice` then mints a token to try.
+3. For custom tokens, add `custom_token` to `auth.sign_in_methods` and a key to `auth.custom_token_keys`. `dart bin/token.dart --uid alice` then mints a token to try. It reads the development configuration unless `ANGEL_ENV` names another: for a production server, run it with `ANGEL_ENV=production`.
 
 4. For password resets, email verification and sign-in by email link, set `auth.email`: an SMTP server, or `transport: log` in development, which writes the emails, with their links, to the log. Add `email_link` to `auth.sign_in_methods` for email links. The links lead to `/auth/action`, a page the server serves, unless `auth.email.action_url` names your app's own.
 

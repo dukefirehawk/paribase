@@ -315,6 +315,7 @@ class AuthApi {
           passwordUpdatedAt: now.millisecondsSinceEpoch,
           provider: 'password',
         ),
+        revocations: user.revocations,
       );
     } catch (_) {
       if (changesEmail) await _store.unreserveEmail(normalized, user.uid);
@@ -384,6 +385,8 @@ class AuthApi {
             ? rehash
             : u.passwordHash,
       ),
+      revocations: user.revocations,
+      revoked: AuthException.invalidLoginCredentials,
     );
 
     return {
@@ -524,8 +527,13 @@ class AuthApi {
     var changesEmail = newEmail != null && newEmail != user.email;
     var now = _now();
     // Disabling a user stops its tokens at once, not when they expire.
-    var revokes =
-        changesEmail || hash != null || disable == true || validSince != null;
+    var revokesAll = changesEmail || hash != null || disable == true;
+    var revokes = revokesAll || validSince != null;
+    // An admin can revoke the tokens issued before a time in the past. A time
+    // of a few seconds ago is that of the request.
+    if (validSince != null && validSince >= epochSeconds(now) - 5) {
+      revokesAll = true;
+    }
     validSince ??= revokes ? epochSeconds(now) : null;
     if (changesEmail) await _store.reserveEmail(newEmail, user.uid);
     AuthUser updated;
@@ -547,6 +555,7 @@ class AuthApi {
               ? null
               : photoUrl ?? u.photoUrl,
           validSince: validSince,
+          revokesAll: revokesAll,
           identities: unlinked.isEmpty
               ? null
               : [
@@ -575,7 +584,7 @@ class AuthApi {
           next = next.copyWith(provider: 'password');
         }
         return next;
-      });
+      }, revocations: admin ? null : user.revocations);
     } catch (_) {
       if (changesEmail) await _store.unreserveEmail(newEmail, user.uid);
       rethrow;
@@ -652,6 +661,8 @@ class AuthApi {
     user = await _store.updateUser(
       user.uid,
       (u) => u.copyWith(lastRefreshAt: now.millisecondsSinceEpoch),
+      revocations: stored.revocations,
+      revoked: AuthException.tokenExpired,
     );
     var idToken = _idToken(
       user,
@@ -686,6 +697,7 @@ class AuthApi {
         authTime: authTime,
         signInProvider: signInProvider,
         claims: sessionClaims,
+        revocations: user.revocations,
       ),
     );
     return {
@@ -712,6 +724,7 @@ class AuthApi {
     signInProvider: signInProvider,
     userClaims: {...user.tokenClaims, ...sessionClaims},
     identities: user.tokenIdentities,
+    revocations: user.revocations,
     now: _now(),
   );
 
@@ -725,7 +738,8 @@ class AuthApi {
     var user =
         await _store.user(claims['sub'] as String) ??
         (throw AuthException.userNotFound);
-    if ((claims['iat'] as int) < user.validSince) {
+    if ((claims['iat'] as int) < user.validSince ||
+        revocationsOf(claims) < user.revocations) {
       throw AuthException.invalidIdToken;
     }
     if (user.disabled) throw AuthException.userDisabled;

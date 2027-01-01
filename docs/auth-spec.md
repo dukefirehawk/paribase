@@ -161,10 +161,13 @@ An ID token is a JWT signed with RS256, with a `kid` header, valid for `auth.id_
 
 ### 3.3 Revocation
 
-Each user has `validSince`, in seconds since the epoch. Changing the password or the email, or revoking the user's tokens, sets it to the current time. Then:
+Each user has `validSince`, in seconds since the epoch. Changing the password or the email, or revoking the user's tokens, sets it to the current time, and adds one to the user's `revocations`. Tokens carry the `revocations` of when they were issued (ID tokens as `firebase.revocations`, left out while it is 0), as seconds alone would leave the tokens issued in the second of the revocation valid. Then:
 
-- refresh tokens created before `validSince` are rejected with `TOKEN_EXPIRED`;
-- ID tokens whose `iat` is before `validSince` are rejected wherever PariBase verifies them (`INVALID_ID_TOKEN` here, `401` in the database API).
+- refresh tokens created before `validSince`, or with fewer `revocations` than the user, are rejected with `TOKEN_EXPIRED`;
+- ID tokens whose `iat` is before `validSince`, or with fewer `revocations` than the user, are rejected wherever PariBase verifies them (`INVALID_ID_TOKEN` here, `401` in the database API);
+- a request that checked its token, code or password before the revocation, and writes after it, changes nothing.
+
+A `validSince` that an admin sets to a time in the past (more than 5 seconds ago) leaves `revocations` as it is, so that the tokens issued after that time go on working.
 
 The response that changes the password gives the client new tokens, so it stays signed in.
 
@@ -202,7 +205,7 @@ The users are stored in RethinkDB, in tables whose names start with `_`. The dat
 
 | Table | Primary key | Holds |
 |---|---|---|
-| `_auth_users` | `id`: the uid | `email`, `passwordHash`, `displayName`, `photoUrl`, `emailVerified`, `disabled`, `customClaims`, `provider`, `validSince`, `createdAt`, `lastLoginAt`, `lastRefreshAt`, `passwordUpdatedAt` |
+| `_auth_users` | `id`: the uid | `email`, `passwordHash`, `displayName`, `photoUrl`, `emailVerified`, `disabled`, `customClaims`, `provider`, `validSince`, `revocations`, `createdAt`, `lastLoginAt`, `lastRefreshAt`, `passwordUpdatedAt` |
 | `_auth_emails` | `id`: the stored form of the email | `uid` |
 | `_auth_refresh_tokens` | `id`: the SHA-256 of the token, in hex | `uid`, `createdAt`, `authTime`, `signInProvider`, and `claims`: the custom claims of the custom token of the sign-in |
 | `_auth_rate_limits` | `id`: `<limit>:<key>:<window>` | `count`, `expiresAt`. A hit increments its window's count atomically, with `get(id).replace(…)`; windows that have ended are deleted now and then. |
@@ -352,7 +355,7 @@ The body is `{identifier, continueUri}`. The response is `{kind, registered: fal
 
 An account made by an email link has an email and no password, and its provider is `password`, as in Firebase. Linking an email link to a signed-in user (`signInWithEmailLink` with an `idToken`) is not supported yet: it is `OPERATION_NOT_ALLOWED`.
 
-The errors are `INVALID_OOB_CODE` and `EXPIRED_OOB_CODE`. A code that resets the password or changes the email is `INVALID_OOB_CODE` once the user's `validSince` has passed it, as after a change of password.
+The errors are `INVALID_OOB_CODE` and `EXPIRED_OOB_CODE`. A code that resets the password or changes the email is `INVALID_OOB_CODE` once the user's tokens were revoked after it was made, as by a change of password.
 
 ### 5.10 `securetoken…/v1/token`
 
@@ -563,9 +566,9 @@ The database API's [authentication](api-spec.md#8-authentication-and-rules) chec
   - the signature, with the keys of `auth.signing_keys`;
   - `iss` must be `auth.issuer` and `aud` `auth.project_id`;
   - `exp`;
-  - `iat` must not be before the user's `validSince`.
+  - `iat` must not be before the user's `validSince`, nor `firebase.revocations` lower than the user's `revocations`.
 
-  The users' `validSince` are cached, and the cache follows `_auth_users`' changefeed, so that a revocation reaches every server process.
+  The users' `validSince` and `revocations` are cached, and the cache follows `_auth_users`' changefeed, so that a revocation reaches every server process.
 - **The rules' `auth`**, as in the Firebase Realtime Database:
 
   ```json
@@ -574,7 +577,7 @@ The database API's [authentication](api-spec.md#8-authentication-and-rules) chec
 
   A rule reads the email as `auth.token.email`, and a custom claim as `auth.token.role`, as in Firebase, so that rules written for Firebase work unchanged.
 - **Admin requests:** an admin key as `Authorization: Bearer <admin key>` makes a database request an admin request, which the rules do not limit. This is how the rules at `/.settings/rules.json` are read and written.
-- **Streams:** a stream's `auth_revoked` event is sent when its ID token expires, or when its user's `validSince` passes its `iat`.
+- **Streams:** a stream's `auth_revoked` event is sent when its ID token expires, or is revoked.
 
 ## 9. Security
 

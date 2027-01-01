@@ -150,7 +150,7 @@ class _Outbox {
   _Outbox(this._webSocket, this._backlog) {
     _messages
       ..onListen = _drain
-      ..onResume = _drain;
+      ..onResume = _resumed;
     _sent = _webSocket.addStream(_messages.stream).catchError((Object _) {});
   }
 
@@ -162,13 +162,22 @@ class _Outbox {
       _backlog.add(text.length);
       return;
     }
+    _backlog.sending = text.length;
     _messages.add(text);
+  }
+
+  /// The client took what it was sent.
+  void _resumed() {
+    _backlog.sending = 0;
+    _drain();
   }
 
   void _drain() {
     while (_queue.isNotEmpty && !_messages.isPaused) {
       var text = _queue.removeFirst();
-      _backlog.remove(text.length);
+      _backlog
+        ..remove(text.length)
+        ..sending += text.length;
       _messages.add(text);
     }
     _backlog.progress();
@@ -324,9 +333,14 @@ class _Session {
     try {
       next = await security.authenticateToken(token);
     } on DatabaseException catch (e) {
+      // The token is not at fault: the client is to connect again later.
+      if (e.statusCode == 503) {
+        return close(WebSocketStatus.internalServerError, e.message);
+      }
       send({'type': 'auth', 'ok': false, 'message': e.message});
       return;
     }
+    if (_closed) return;
     requester = next;
     _watchToken();
     send({'type': 'auth', 'ok': true});
@@ -336,7 +350,7 @@ class _Session {
       // Each subscription starts again with the whole value, if it may.
       for (var subscription in subscriptions.values.toList()) {
         if (await _mayRead(subscription)) {
-          subscription.start();
+          _start(subscription);
         } else {
           _cancel(subscription);
         }
@@ -358,7 +372,7 @@ class _Session {
       _revoke('The credential has expired.');
     });
     _userChanges = security.users?.changes
-        .where((changed) => changed == uid)
+        .where((changed) => changed == uid || changed == UserStatuses.everyone)
         .listen((_) async {
           if (!await security.isValid(requester)) {
             _revoke('The credential was revoked.');
@@ -415,10 +429,28 @@ class _Session {
       return _error(id, e);
     }
 
+    bool valid;
+    try {
+      await security.rules.ready;
+      valid = await security.isValid(requester);
+    } on DatabaseException catch (e) {
+      return _error(id, e);
+    }
+    if (_closed) return;
+
     var subscription = _Subscription(this, id, keys);
     subscriptions[id] = subscription;
+    // It starts once a new token comes.
+    if (!valid) return _revoke('The credential was revoked.');
     if (!await _mayRead(subscription)) return _cancel(subscription);
-    if (!paused && subscriptions[id] == subscription) subscription.start();
+    _start(subscription);
+  }
+
+  /// Starts [subscription], unless it was stopped while it was checked.
+  void _start(_Subscription subscription) {
+    if (!paused && subscriptions[subscription.id] == subscription) {
+      subscription.start();
+    }
   }
 
   Future<bool> _mayRead(_Subscription subscription) =>
